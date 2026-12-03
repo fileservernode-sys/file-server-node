@@ -473,6 +473,10 @@ class MainActivity : FlutterActivity() {
                 "startServer" -> {
                     val port = call.argument<Int>("port") ?: 8080
                     val storagePath = call.argument<String>("storagePath")
+                    // Explicit foreground Storage recovery: clear boot suppression flag (Phase 21.5.1.2)
+                    val bootPrefs = context.getSharedPreferences(BootReceiver.PREFS_NAME, Context.MODE_PRIVATE)
+                    bootPrefs.edit().putBoolean(BootReceiver.KEY_BOOT_RESTORE_SUPPRESSED, false).apply()
+
                     val intent = Intent(context, PlatformSupervisorService::class.java).apply {
                         action = PlatformSupervisorService.ACTION_START_STORAGE
                         putExtra(PlatformSupervisorService.EXTRA_PORT, port)
@@ -498,25 +502,17 @@ class MainActivity : FlutterActivity() {
                     val username = call.argument<String>("username")
                     val password = call.argument<String>("password")
                     RemoteNodeServerService.engine.setCredentials(username, password)
-                    val intent = Intent(context, RemoteNodeServerService::class.java).apply {
-                        action = RemoteNodeServerService.ACTION_SET_CREDENTIALS
-                        putExtra(RemoteNodeServerService.EXTRA_USERNAME, username)
-                        putExtra(RemoteNodeServerService.EXTRA_PASSWORD, password)
-                    }
-                    try {
-                        context.startService(intent)
-                    } catch (_: Exception) {}
                     result.success(true)
                 }
                 "stopServer" -> {
+                    val (stopGen, res) = PlatformSupervisorService.stopStorageLockedAndStopEngine(context)
                     val intent = Intent(context, PlatformSupervisorService::class.java).apply {
                         action = PlatformSupervisorService.ACTION_STOP_STORAGE
+                        putExtra(PlatformSupervisorService.EXTRA_STORAGE_GENERATION, stopGen)
                     }
                     try {
                         context.startService(intent)
                     } catch (_: Exception) {}
-                    RemoteNodeTunnelManager.stopTunnel()
-                    val res = RemoteNodeServerService.engine.stop()
                     result.success(res)
                 }
                 "purgeStorageFiles" -> {
@@ -665,16 +661,22 @@ class MainActivity : FlutterActivity() {
                     val isRunning = PlatformSupervisorService.isStorageActive || (engineStatus["status"] == "ONLINE")
                     val bootPrefs = context.getSharedPreferences(BootReceiver.PREFS_NAME, Context.MODE_PRIVATE)
                     val bootRestorationSuppressed = bootPrefs.getBoolean(BootReceiver.KEY_BOOT_RESTORE_SUPPRESSED, false)
-                    if (bootRestorationSuppressed) {
-                        bootPrefs.edit().putBoolean(BootReceiver.KEY_BOOT_RESTORE_SUPPRESSED, false).apply()
-                    }
+                    // Phase 21.5.1.2: Status queries alone MUST NOT clear the pending restoration state!
+                    // Suppression flag persists until user acknowledges it or explicitly starts Storage.
                     val mergedStatus = HashMap(engineStatus).apply {
                         put("serviceRunning", isRunning)
                         put("desiredEnabled", RemoteNodeServerService.getDesiredServerEnabled(context))
                         put("serverState", PlatformSupervisorService.storageServerState)
+                        put("cameraServerState", PlatformSupervisorService.cameraServerState)
+                        put("supervisorState", PlatformSupervisorService.supervisorState)
                         put("bootRestorationSuppressed", bootRestorationSuppressed)
                     }
                     result.success(mergedStatus)
+                }
+                "acknowledgeBootRestorationSuppressed" -> {
+                    val bootPrefs = context.getSharedPreferences(BootReceiver.PREFS_NAME, Context.MODE_PRIVATE)
+                    bootPrefs.edit().putBoolean(BootReceiver.KEY_BOOT_RESTORE_SUPPRESSED, false).apply()
+                    result.success(true)
                 }
                 "getLocalUrl" -> {
                     val url = RemoteNodeServerService.engine.getLocalUrl()

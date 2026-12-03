@@ -26,10 +26,15 @@ android {
 
     defaultConfig {
         applicationId = "net.remotenode.fileserver"
-        minSdk = flutter.minSdkVersion
+        minSdk = maxOf(flutter.minSdkVersion, 21)
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+
+        // Phase 22.2: Explicit native WebRTC ABI packaging boundaries
+        ndk {
+            abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86_64")
+        }
     }
 
     signingConfigs {
@@ -64,6 +69,8 @@ kotlin {
 
 dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    // Phase 22.2: Native WebRTC PeerConnection & H.264 media engine (Apache 2.0 / BSD, isolated to Camera)
+    implementation("io.getstream:stream-webrtc-android:1.3.10")
 }
 
 flutter {

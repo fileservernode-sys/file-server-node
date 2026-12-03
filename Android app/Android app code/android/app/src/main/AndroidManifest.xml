@@ -68,14 +68,14 @@
                 android:value="Self-hosted personal file server engine with encrypted peer-to-peer remote node access, maintaining local network HTTP endpoints and persistent gateway connectivity for remote file storage management." />
         </service>
 
-        <!-- Native ZdexCloud Persistent Foreground File Server Service (Delegated to Supervisor) -->
+        <!-- Legacy Compatibility Trampoline Service (Never owns foreground or engine lifecycle; forwards to PlatformSupervisorService) -->
         <service
             android:name=".RemoteNodeServerService"
-            android:foregroundServiceType="dataSync|specialUse|camera"
+            android:foregroundServiceType="specialUse"
             android:exported="false">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Self-hosted personal file server engine with encrypted peer-to-peer remote node access, maintaining local network HTTP endpoints and persistent gateway connectivity for remote file storage management." />
+                android:value="Compatibility trampoline forwarding legacy Storage intents immediately to PlatformSupervisorService before exiting." />
         </service>
 
         <!-- Boot Receiver for Auto-Restoring Desired Server State on Reboot -->

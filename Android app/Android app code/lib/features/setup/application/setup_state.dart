@@ -552,6 +552,50 @@ class SetupStateNotifier extends StateNotifier<SetupState> {
     }
   }
 
+  /// Synchronizes local Storage engine and Gateway tunnel status with native
+  /// PlatformSupervisorService (e.g., after background notification actions or resume)
+  /// strictly without touching Camera engine state (Phase 21.7.3).
+  Future<void> syncLocalEngineStatus() async {
+    try {
+      final serverService = _ref.read(serverServiceProvider);
+      final localStatus = await serverService.getServerStatus();
+      final localUrl = await serverService.getLocalUrl();
+      final serviceRunning = (localStatus['serviceRunning'] as bool?) ?? false;
+      final isLocal = localStatus['status'] == 'ONLINE' || serviceRunning;
+
+      bool isGatewayConnected = state.isGatewayConnected;
+      String? activeConnId = state.connectionId;
+      String epStatus = state.endpointStatus;
+
+      try {
+        final remoteService = _ref.read(remoteConnectionServiceProvider);
+        final connInfo = await remoteService.getConnectionInfo();
+        isGatewayConnected = connInfo.isConnected ||
+            connInfo.status == RemoteConnectionState.connected;
+        activeConnId = connInfo.connectionId ?? activeConnId;
+        epStatus = isGatewayConnected
+            ? 'ACTIVE'
+            : (connInfo.status == RemoteConnectionState.reconnecting
+                ? 'RECONNECTING'
+                : (connInfo.status == RemoteConnectionState.connecting
+                    ? 'CONNECTING'
+                    : (connInfo.status == RemoteConnectionState.failed
+                        ? 'FAILED'
+                        : (state.assignedSubdomain != null
+                            ? 'DISCONNECTED'
+                            : 'NOT_CREATED'))));
+      } catch (_) {}
+
+      state = state.copyWith(
+        isLocalOnline: isLocal,
+        localServerUrl: localUrl,
+        isGatewayConnected: isGatewayConnected,
+        connectionId: activeConnId,
+        endpointStatus: epStatus,
+      );
+    } catch (_) {}
+  }
+
   /// Retries / Forces Outbound Gateway WebSocket Reconnection
   Future<void> reconnectGateway() async {
     final devId = state.deviceId;

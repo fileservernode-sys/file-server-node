@@ -25,6 +25,7 @@ abstract class ServerService {
   Future<bool> setStoragePath(String path);
   Future<String> getStoragePath();
   Future<bool> purgeStorageFiles();
+  Future<bool> acknowledgeBootRestorationSuppressed();
 }
 
 /// MethodChannel Platform Implementation targeting Android Kotlin LocalServerEngine & RemoteNodeServerService
@@ -291,6 +292,16 @@ class MethodChannelServerService implements ServerService {
       return const MockServerService().purgeStorageFiles();
     }
   }
+
+  @override
+  Future<bool> acknowledgeBootRestorationSuppressed() async {
+    try {
+      final res = await _channel.invokeMethod<bool>('acknowledgeBootRestorationSuppressed');
+      return res ?? true;
+    } catch (e) {
+      return const MockServerService().acknowledgeBootRestorationSuppressed();
+    }
+  }
 }
 
 /// Mock Server Service Implementation for Development & Unit Testing
@@ -470,4 +481,7 @@ class MockServerService implements ServerService {
     await Future.delayed(const Duration(milliseconds: 100));
     return true;
   }
+
+  @override
+  Future<bool> acknowledgeBootRestorationSuppressed() async => true;
 }

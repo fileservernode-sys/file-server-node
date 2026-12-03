@@ -10,6 +10,7 @@ import 'core/utils/logger.dart';
 import 'core/storage/secure_storage_service.dart';
 import 'features/auth/application/auth_state.dart';
 import 'features/camera/application/camera_state.dart';
+import 'features/setup/application/setup_state.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -159,6 +160,10 @@ class _ZdexCloudAppState extends ConsumerState<ZdexCloudApp>
       } else {
         AppLogger.info('[Resume] Session validation completed: session is active.');
       }
+      // Align Storage UI state with native PlatformSupervisorService (e.g. notification Stop Storage while absent)
+      try {
+        await ref.read(setupStateProvider.notifier).syncLocalEngineStatus();
+      } catch (_) {}
     } catch (_) {
       // Catch all asynchronous validation rejections safely.
       // Log sanitized diagnostic message without any credentials or tokens.

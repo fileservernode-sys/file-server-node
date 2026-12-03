@@ -14,7 +14,7 @@ enum CombinationSupportStatus {
   halVerified,
 
   /// Resolution and FPS are individually reported, but joint timing is unverified by HAL metadata
-  unverified,
+  supportedUnverified,
 
   /// Active sensor cannot sustain this resolution/FPS combination based on HAL minimum frame duration
   unsupported;
@@ -22,8 +22,12 @@ enum CombinationSupportStatus {
   /// Backward-compatible alias for halVerified
   static const CombinationSupportStatus supported = halVerified;
 
+  /// Backward-compatible alias for supportedUnverified
+  static const CombinationSupportStatus unverified = supportedUnverified;
+
   bool get isHalVerified => this == halVerified;
-  bool get isUnverified => this == unverified;
+  bool get isSupportedUnverified => this == supportedUnverified;
+  bool get isUnverified => this == supportedUnverified;
   bool get isUnsupported => this == unsupported;
 }
 
@@ -140,7 +144,7 @@ class CameraHardwareInfo {
   /// Evaluates whether a resolution preset is supported by this camera sensor
   bool supportsResolutionPreset(CameraResolutionPreset preset) {
     if (resolutions.isEmpty) {
-      return true; // Optimistic until HAL metadata parsed
+      return false; // Hardware metadata must actually support the preset (Phase 21.6.3.1)
     }
     return resolutions.any((r) => r.matchesPreset(preset));
   }
@@ -148,18 +152,18 @@ class CameraHardwareInfo {
   /// Evaluates whether an FPS value falls into any auto-exposure range
   bool supportsFps(int fps) {
     if (fpsRanges.isEmpty) {
-      return true;
+      return false; // Hardware metadata must actually support the FPS (Phase 21.6.3.1)
     }
     return fpsRanges.any((range) => range.covers(fps));
   }
 
-  /// Joint resolution and FPS compatibility verification (Phase 21.3.1)
+  /// Joint resolution and FPS compatibility verification (Phase 21.3.1 / Phase 21.6.3.1)
   CombinationSupportStatus evaluateCombination(
     CameraResolutionPreset preset,
     int targetFps,
   ) {
-    if (resolutions.isEmpty) {
-      return CombinationSupportStatus.unverified;
+    if (resolutions.isEmpty || fpsRanges.isEmpty) {
+      return CombinationSupportStatus.unsupported;
     }
 
     final matchingSizes =
@@ -169,13 +173,13 @@ class CameraHardwareInfo {
     }
 
     // Auto-exposure FPS range validation
-    final fpsSupported = fpsRanges.isEmpty || fpsRanges.any((f) => f.covers(targetFps));
+    final fpsSupported = fpsRanges.any((f) => f.covers(targetFps));
     if (!fpsSupported) {
       return CombinationSupportStatus.unsupported;
     }
 
     // Camera2 minimum frame duration validation
-    final verifiedSizes = matchingSizes.where((s) => s.maxFps != null).toList();
+    final verifiedSizes = matchingSizes.where((s) => s.maxFps != null && s.isVerified).toList();
     if (verifiedSizes.isNotEmpty) {
       final canSustain = verifiedSizes.any((s) => targetFps <= s.maxFps!);
       if (!canSustain) {
@@ -184,8 +188,8 @@ class CameraHardwareInfo {
       return CombinationSupportStatus.halVerified;
     }
 
-    // If HAL did not supply frame duration, label as unverified preference
-    return CombinationSupportStatus.unverified;
+    // If HAL supplied matching sizes and FPS ranges but did not supply frame duration, label as unverified preference
+    return CombinationSupportStatus.supportedUnverified;
   }
 
   /// Human-readable lens title with explicit logical / physical indicator

@@ -25,7 +25,8 @@ class ServerStatusScreen extends ConsumerStatefulWidget {
   ConsumerState<ServerStatusScreen> createState() => _ServerStatusScreenState();
 }
 
-class _ServerStatusScreenState extends ConsumerState<ServerStatusScreen> {
+class _ServerStatusScreenState extends ConsumerState<ServerStatusScreen>
+    with WidgetsBindingObserver {
   bool _isLocalRunning = true;
   bool _isServiceRunning = true;
   bool _isBatteryIgnored = true;
@@ -35,10 +36,25 @@ class _ServerStatusScreenState extends ConsumerState<ServerStatusScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _refreshServerStatus();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       ref.read(setupStateProvider.notifier).syncWithBackend();
     });
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && mounted) {
+      _refreshServerStatus();
+      ref.read(setupStateProvider.notifier).syncLocalEngineStatus();
+    }
   }
 
   Future<void> _refreshServerStatus() async {

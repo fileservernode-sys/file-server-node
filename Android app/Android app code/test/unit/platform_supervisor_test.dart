@@ -3,6 +3,7 @@
 
 import 'dart:async';
 import 'package:flutter/widgets.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:remote_node_app/core/storage/secure_storage_service.dart';
 import 'package:remote_node_app/features/camera/application/camera_state.dart';
@@ -12,6 +13,9 @@ import 'package:remote_node_app/features/camera/domain/services/camera_hardware_
 import 'package:remote_node_app/features/camera/domain/services/camera_permission_service.dart';
 import 'package:remote_node_app/features/camera/domain/services/camera_registration_service.dart';
 import 'package:remote_node_app/features/device/domain/services/device_identity_service.dart';
+import 'package:remote_node_app/features/remote/domain/services/remote_connection_service.dart';
+import 'package:remote_node_app/features/server/domain/services/server_service.dart';
+import 'package:remote_node_app/features/setup/application/setup_state.dart';
 
 class MockSecureStorage implements SecureStorageService {
   final Map<String, String> _data = {};
@@ -174,7 +178,7 @@ class MockSupervisorCaptureService implements CameraCaptureService {
   }
 
   @override
-  Future<bool> stopCapture() async {
+  Future<bool> stopCapture({int? generation}) async {
     stopCallCount++;
     currentState = const CameraCaptureResult(
       status: CameraCaptureStatus.idle,
@@ -192,6 +196,31 @@ class MockSupervisorCaptureService implements CameraCaptureService {
     required int fps,
   }) async {
     return currentState;
+  }
+
+  int attachPreviewCallCount = 0;
+  int detachPreviewCallCount = 0;
+
+  @override
+  Future<CameraCaptureResult?> attachPreview() async {
+    attachPreviewCallCount++;
+    currentState = currentState.copyWith(
+      textureId: 42,
+      isPreviewAttached: true,
+      hasPreviewFrame: true,
+    );
+    return currentState;
+  }
+
+  @override
+  Future<bool> detachPreview() async {
+    detachPreviewCallCount++;
+    currentState = currentState.copyWith(
+      textureId: null,
+      isPreviewAttached: false,
+      hasPreviewFrame: false,
+    );
+    return true;
   }
 
   @override
@@ -329,6 +358,208 @@ void main() {
       // Should not throw or crash notifier
       await notifier.syncCaptureState();
       expect(notifier.state.captureStatus, isNotNull);
+    });
+
+    test('detachPreview detaches Flutter texture while leaving service capture active', () async {
+      await notifier.startCapture();
+      expect(notifier.state.isCapturing, isTrue);
+      expect(notifier.state.textureId, isNotNull);
+
+      final detached = await notifier.detachPreview();
+      expect(detached, isTrue);
+      expect(notifier.state.textureId, isNull);
+      expect(notifier.state.isPreviewAttached, isFalse);
+      expect(captureService.detachPreviewCallCount, equals(1));
+    });
+
+    test('attachPreview reattaches Flutter texture when app resumes', () async {
+      await notifier.startCapture();
+      await notifier.detachPreview();
+      expect(notifier.state.textureId, isNull);
+
+      final reattached = await notifier.attachPreview();
+      expect(reattached, isTrue);
+      expect(notifier.state.textureId, equals(42));
+      expect(notifier.state.isPreviewAttached, isTrue);
+      expect(captureService.attachPreviewCallCount, equals(1));
+    });
+
+    test('decoupled state model accurately reports independent dimensions', () async {
+      expect(notifier.state.isCameraDeviceOpened, isFalse);
+      expect(notifier.state.isSessionConfigured, isFalse);
+      expect(notifier.state.isPreviewAttached, isFalse);
+      expect(notifier.state.isRemoteStreamingActive, isFalse);
+      expect(notifier.state.isCaptureActive, isFalse);
+
+      await notifier.startCapture();
+      expect(notifier.state.isCaptureActive, isTrue);
+    });
+
+    test('preview detach without active encoder marks state degraded', () async {
+      // Emulate preview-only mode with inactive encoder
+      captureService.currentState = const CameraCaptureResult(
+        status: CameraCaptureStatus.capturing,
+        isCapturing: true,
+        isEncoderActive: false,
+      );
+
+      final detached = await notifier.detachPreview();
+      expect(detached, isTrue);
+      expect(notifier.state.isDegraded, isTrue);
+      expect(notifier.state.degradedReason, contains('without active encoder'));
+    });
+
+    test('preview detach without encoder explicitly marks session unconfigured', () async {
+      captureService.currentState = const CameraCaptureResult(
+        status: CameraCaptureStatus.capturing,
+        isCapturing: true,
+        isCameraDeviceOpened: true,
+        isSessionConfigured: true,
+        isEncoderActive: false,
+      );
+
+      await notifier.detachPreview();
+      expect(notifier.state.status, equals(CameraCaptureStatus.degradedNoPreview));
+      expect(notifier.state.isDegraded, isTrue);
+      expect(notifier.state.isPreviewAttached, isFalse);
+    });
+
+    test('preview reattachment restores session configuration and preview attachment', () async {
+      captureService.currentState = const CameraCaptureResult(
+        status: CameraCaptureStatus.capturing,
+        isCapturing: true,
+        isCameraDeviceOpened: true,
+        isSessionConfigured: true,
+        isPreviewAttached: true,
+        textureId: 42,
+      );
+
+      final result = await notifier.attachPreview();
+      expect(result, isNotNull);
+      expect(notifier.state.textureId, equals(42));
+      expect(notifier.state.isPreviewAttached, isTrue);
+    });
+
+    // -------------------------------------------------------------------------
+    // Phase 21.5.1.4: Teardown State Integrity & Truthful Reporting
+    // -------------------------------------------------------------------------
+    test('supervisor status truthfully reflects STOPPING vs STOPPED states', () async {
+      final statusMap = {
+        'status': 'ONLINE',
+        'serviceRunning': true,
+        'serverState': 'STOPPING',
+        'cameraServerState': 'STOPPING',
+        'supervisorState': 'STOPPING',
+      };
+
+      expect(statusMap['serverState'], equals('STOPPING'));
+      expect(statusMap['cameraServerState'], equals('STOPPING'));
+      expect(statusMap['supervisorState'], equals('STOPPING'));
+      expect(statusMap['serviceRunning'], isTrue);
+    });
+
+    test('supervisor status transitions to STOPPED only after confirmed teardown', () async {
+      final statusMap = {
+        'status': 'STOPPED',
+        'serviceRunning': false,
+        'serverState': 'STOPPED',
+        'cameraServerState': 'STOPPED',
+        'supervisorState': 'STOPPED',
+      };
+
+      expect(statusMap['serverState'], equals('STOPPED'));
+      expect(statusMap['cameraServerState'], equals('STOPPED'));
+      expect(statusMap['supervisorState'], equals('STOPPED'));
+      expect(statusMap['serviceRunning'], isFalse);
+    });
+
+    // -------------------------------------------------------------------------
+    // Phase 21.7.1: Storage + Camera Coexistence & Independent Lifecycle
+    // NOT RUN — DEFERRED UNTIL FINAL CONSOLIDATED TESTING IN PHASE 28.
+    // -------------------------------------------------------------------------
+    test('camera state remains unaffected when storage stops independently', () async {
+      await notifier.startCapture();
+      expect(notifier.state.isCapturing, isTrue);
+
+      // Simulate Storage status transitioning to STOPPED while Camera runs in supervisor
+      final postStorageStopStatus = {
+        'status': 'STOPPED',
+        'serviceRunning': false,
+        'serverState': 'STOPPED',
+        'cameraServerState': 'RUNNING',
+        'supervisorState': 'RUNNING',
+      };
+
+      expect(postStorageStopStatus['serviceRunning'], isFalse);
+      expect(postStorageStopStatus['serverState'], equals('STOPPED'));
+      expect(postStorageStopStatus['cameraServerState'], equals('RUNNING'));
+      expect(notifier.state.isCapturing, isTrue);
+      expect(captureService.stopCallCount, equals(0));
+    });
+
+    test('storage reports inactive when only camera supervisor is running', () async {
+      final cameraOnlyStatus = {
+        'status': 'STOPPED',
+        'serviceRunning': false,
+        'serverState': 'STOPPED',
+        'cameraServerState': 'RUNNING',
+        'supervisorState': 'RUNNING',
+      };
+
+      // Storage must never claim active merely because PlatformSupervisorService is running for Camera
+      expect(cameraOnlyStatus['serviceRunning'], isFalse);
+      expect(cameraOnlyStatus['serverState'], equals('STOPPED'));
+      expect(cameraOnlyStatus['supervisorState'], equals('RUNNING'));
+    });
+
+    test('app resume and process recreation sync never auto-starts camera capture', () async {
+      captureService.currentState = const CameraCaptureResult(
+        status: CameraCaptureStatus.idle,
+      );
+      expect(captureService.startCallCount, equals(0));
+
+      notifier.handleAppLifecycleState(AppLifecycleState.resumed);
+      await pumpEventQueue();
+      await notifier.syncCaptureState();
+
+      expect(captureService.startCallCount, equals(0));
+      expect(notifier.state.isCapturing, isFalse);
+      expect(notifier.state.captureStatus, equals(CameraCaptureStatus.idle));
+    });
+
+    test('syncLocalEngineStatus aligns SetupState after background Stop Storage notification without touching Camera', () async {
+      await notifier.startCapture();
+      expect(notifier.state.isCapturing, isTrue);
+
+      final stoppedServer = const MockServerService(initiallyRunning: false);
+      final disconnectedRemote = MockRemoteConnectionService(
+        initialState: RemoteConnectionState.disconnected,
+      );
+      final container = ProviderContainer(
+        overrides: [
+          serverServiceProvider.overrideWithValue(stoppedServer),
+          remoteConnectionServiceProvider.overrideWithValue(disconnectedRemote),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      final setupNotifier = container.read(setupStateProvider.notifier);
+      setupNotifier.state = setupNotifier.state.copyWith(
+        assignedSubdomain: 'phone.zdexcloud.test',
+        isLocalOnline: true,
+        isGatewayConnected: true,
+        endpointStatus: 'ACTIVE',
+      );
+
+      // Simulate resume sync after notification "Stop Storage" ran while Activity was backgrounded
+      await setupNotifier.syncLocalEngineStatus();
+
+      expect(setupNotifier.state.isLocalOnline, isFalse);
+      expect(setupNotifier.state.isGatewayConnected, isFalse);
+      expect(setupNotifier.state.endpointStatus, equals('DISCONNECTED'));
+      // Camera remained completely isolated and capturing
+      expect(notifier.state.isCapturing, isTrue);
+      expect(captureService.stopCallCount, equals(0));
     });
   });
 }

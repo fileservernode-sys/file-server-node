@@ -5,6 +5,7 @@ import android.media.MediaCodecInfo
 import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.util.Log
 import android.view.Surface
@@ -276,6 +277,16 @@ class MediaCodecEncoder(
                     setInteger(MediaFormat.KEY_FRAME_RATE, fps)
                     setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, DEFAULT_I_FRAME_INTERVAL_SEC)
 
+                    // Request Baseline profile compatibility cleanly; non-fatal fallback if vendor HAL restricts
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        try {
+                            setInteger(
+                                MediaFormat.KEY_PROFILE,
+                                MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline
+                            )
+                        } catch (_: Exception) {}
+                    }
+
                     // Optional VBR bitrate mode
                     try {
                         setInteger(
@@ -439,6 +450,27 @@ class MediaCodecEncoder(
                 Log.i(TAG, "MediaCodec stopped")
             } catch (e: Exception) {
                 Log.w(TAG, "MediaCodec stop error: ${e.message}")
+            }
+        }
+    }
+
+    /**
+     * Requests an immediate IDR sync frame from the active MediaCodec instance (Phase 22.2).
+     * Never throws to callers if codec is stopped or unsupported.
+     */
+    fun requestKeyFrame(): Boolean {
+        synchronized(lock) {
+            val codec = mediaCodec ?: return false
+            if (!isRunning) return false
+            return try {
+                val params = Bundle().apply {
+                    putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0)
+                }
+                codec.setParameters(params)
+                true
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed requesting H.264 sync frame: ${e.message}")
+                false
             }
         }
     }

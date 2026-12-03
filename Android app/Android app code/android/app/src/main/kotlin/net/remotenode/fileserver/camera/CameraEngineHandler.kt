@@ -93,11 +93,23 @@ class CameraEngineHandler(
     private var legacyChannel: MethodChannel? = null
     private var pendingCameraResult: MethodChannel.Result? = null
     private var pendingMicResult: MethodChannel.Result? = null
+    @Volatile
+    private var isCleanedUp: Boolean = false
+
+    private fun ensureEngineStateListener() {
+        if (!isCleanedUp && captureEngine.stateListener !== captureStateListener) {
+            captureEngine.stateListener = captureStateListener
+        }
+    }
 
     val captureStateListener: CaptureStateListener = object : CaptureStateListener {
         override fun onStateChanged(state: CaptureState, metadata: Map<String, Any?>) {
+            val eventGen = (metadata["generation"] as? Number)?.toInt()
             if (state == CaptureState.IDLE || state == CaptureState.ERROR) {
-                PlatformSupervisorService.onCameraStopped(activity.applicationContext)
+                stopSupervisorIfNoActiveOrPendingCapture(expectedGeneration = eventGen)
+                PlatformSupervisorService.stopCameraResourceMonitoringIfCameraIdle(captureEngine.coordinator)
+            } else {
+                PlatformSupervisorService.updateCameraResourceMonitoringGeneration(eventGen)
             }
             activity.runOnUiThread {
                 try {
@@ -108,7 +120,8 @@ class CameraEngineHandler(
         }
 
         override fun onError(errorCode: String, errorMessage: String) {
-            PlatformSupervisorService.onCameraStopped(activity.applicationContext)
+            stopSupervisorIfNoActiveOrPendingCapture(expectedGeneration = null)
+            PlatformSupervisorService.stopCameraResourceMonitoringIfCameraIdle(captureEngine.coordinator)
             activity.runOnUiThread {
                 try {
                     val payload = mapOf(
@@ -122,13 +135,51 @@ class CameraEngineHandler(
         }
     }
 
-    // Native Camera2 Capture Engine (Phase 21.4 / 21.5.1.1)
+    private val resourceTelemetryListener: ResourceTelemetryListener = object : ResourceTelemetryListener {
+        override fun onResourceTelemetryChanged(snapshot: ResourceTelemetrySnapshot) {
+            if (isCleanedUp) return
+            val map = snapshot.toMap()
+            activity.runOnUiThread {
+                if (isCleanedUp) return@runOnUiThread
+                try {
+                    primaryChannel?.invokeMethod("onResourcePressureChanged", map)
+                    legacyChannel?.invokeMethod("onResourcePressureChanged", map)
+                } catch (_: Exception) {}
+            }
+        }
+    }
+
+    private val signalingUiListener: SignalingUiStateListener = SignalingUiStateListener { connected, reconnecting, exhausted, reason ->
+        if (isCleanedUp) return@SignalingUiStateListener
+        val stateName = when {
+            connected -> "CONNECTED"
+            reconnecting -> "RECONNECTING"
+            exhausted -> "ERROR"
+            reason == "CONNECTING" -> "CONNECTING"
+            else -> "DISCONNECTED"
+        }
+        val payload = mapOf(
+            "state" to stateName,
+            "connected" to connected,
+            "reconnecting" to reconnecting,
+            "exhausted" to exhausted,
+            "reason" to reason
+        )
+        activity.runOnUiThread {
+            if (isCleanedUp) return@runOnUiThread
+            try {
+                primaryChannel?.invokeMethod("onSignalingStateChanged", payload)
+                legacyChannel?.invokeMethod("onSignalingStateChanged", payload)
+            } catch (_: Exception) {}
+        }
+    }
+
+    // Native Camera2 Capture Engine (Phase 21.4 / 21.5.1.1 / 21.5.1.2)
     // Strong service ownership managed via PlatformSupervisorService.
     // If an engine is already running in the background supervisor, reuse it.
     private val captureEngine: CameraCaptureEngine =
         PlatformSupervisorService.getActiveCameraEngine() ?: CameraCaptureEngine(
             context = activity.applicationContext,
-            flutterEngine = flutterEngine,
             stateListener = captureStateListener
         ).also {
             PlatformSupervisorService.attachActiveCameraEngine(it)
@@ -136,6 +187,20 @@ class CameraEngineHandler(
 
     init {
         captureEngine.stateListener = captureStateListener
+        PlatformSupervisorService.ensureNativeWebRtcInitialized(activity.applicationContext)
+        captureEngine.attachEncodedVideoSink(PlatformSupervisorService.mediaSessionCoordinator)
+        PlatformSupervisorService.setResourceTelemetryUiListener(resourceTelemetryListener)
+        PlatformSupervisorService.setSignalingStateUiListener(signalingUiListener)
+        // If supervisor already has camera running, reattach preview to this new Flutter engine (Phase 21.5.1.2)
+        if (PlatformSupervisorService.isCameraActive) {
+            PlatformSupervisorService.startCameraResourceMonitoring(
+                context = activity.applicationContext,
+                captureGeneration = captureEngine.currentGeneration
+            )
+            try {
+                captureEngine.attachPreview(flutterEngine.renderer)
+            } catch (_: Exception) {}
+        }
     }
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
@@ -147,14 +212,21 @@ class CameraEngineHandler(
             "openAppSettings" -> openAppSettings(result)
             "discoverCameras", "getCameraCapabilities" -> discoverCameras(result)
             "startCapture" -> handleStartCapture(call, result)
-            "stopCapture" -> handleStopCapture(result)
+            "stopCapture" -> handleStopCapture(call, result)
             "switchCamera" -> handleSwitchCamera(call, result)
             "getCaptureState" -> handleGetCaptureState(result)
+            "attachPreview" -> handleAttachPreview(result)
+            "detachPreview" -> handleDetachPreview(result)
+            "getResourceTelemetry" -> handleGetResourceTelemetry(result)
+            "getMediaTransportFoundationState" -> handleGetMediaTransportFoundationState(result)
+            "connectSignaling" -> handleConnectSignaling(call, result)
+            "disconnectSignaling" -> handleDisconnectSignaling(call, result)
             else -> result.notImplemented()
         }
     }
 
     private fun handleStartCapture(call: MethodCall, result: MethodChannel.Result) {
+        ensureEngineStateListener()
         // Step 1: Validate runtime camera permission
         val isGranted = ContextCompat.checkSelfPermission(
             activity,
@@ -171,14 +243,37 @@ class CameraEngineHandler(
         val fps = call.argument<Int>("fps") ?: 30
         val enableEncoder = call.argument<Boolean>("enableEncoder") ?: true
 
+        // Reserve pending start generation atomically with supervisor generation BEFORE asynchronous FGS promotion
+        // (Phase 21.6.3.2.2 / Phase 21.6.3.2.10)
+        val reservedGen = PlatformSupervisorService.reserveCameraStart(
+            coordinator = captureEngine.coordinator,
+            selectedId = cameraId ?: "0",
+            width = width,
+            height = height,
+            fps = fps
+        )
+        val monitoringGen = PlatformSupervisorService.startCameraResourceMonitoring(
+            context = activity.applicationContext,
+            captureGeneration = reservedGen
+        )
+
         // Step 2: Request foreground promotion with CAMERA service type.
         // Camera2 is NOT opened until PlatformSupervisorService confirms successful FGS promotion!
         PlatformSupervisorService.requestCameraForegroundPromotion(activity) { success, errorCode, errorMessage ->
             activity.runOnUiThread {
                 if (!success) {
+                    cleanupFailedStart(reservedGen, monitoringGen)
                     val code = errorCode ?: "CAMERA_FGS_REJECTED"
                     val msg = errorMessage ?: "Foreground service promotion failed for camera"
                     result.error(code, msg, null)
+                    return@runOnUiThread
+                }
+
+                // Check if reserved generation is still valid (not cancelled/stopped during promotion)
+                if (!captureEngine.coordinator.isPendingStartValid(reservedGen)) {
+                    stopResourceMonitoringIfIdle(monitoringGen)
+                    stopSupervisorIfNoActiveOrPendingCapture(expectedGeneration = reservedGen)
+                    result.error("CAPTURE_CANCELLED", "Capture start was cancelled or superseded during foreground promotion", null)
                     return@runOnUiThread
                 }
 
@@ -189,28 +284,78 @@ class CameraEngineHandler(
                         width = width,
                         height = height,
                         fps = fps,
-                        enableEncoder = enableEncoder
+                        enableEncoder = enableEncoder,
+                        textureRegistry = flutterEngine.renderer,
+                        reservedGeneration = reservedGen
                     )
                     PlatformSupervisorService.attachActiveCameraEngine(captureEngine)
+                    val codecName = metadata["codecName"] as? String
+                    val isHw = (metadata["isHardwareAccelerated"] as? Boolean) ?: false
+                    PlatformSupervisorService.nativeWebRtcPeerAdapter.updateCaptureGenerationContext(
+                        cameraId = (metadata["cameraId"] as? String) ?: cameraId ?: "",
+                        generation = (metadata["captureGeneration"] as? Int) ?: captureEngine.currentGeneration,
+                        isHardwareEncoder = isHw
+                    )
+                    PlatformSupervisorService.mediaSessionCoordinator.updateEncoderMetadata(
+                        isHardwareEncoderAvailable = isHw || (!codecName.isNullOrBlank() && codecName != "NONE" && codecName != "UNKNOWN"),
+                        selectedCodecName = codecName,
+                        isBrowserCodecCompatibilityVerified = false
+                    )
                     result.success(metadata)
+                } catch (e: CommitRejectionException) {
+                    cleanupFailedStart(reservedGen, monitoringGen)
+                    result.error("COMMIT_REJECTED", e.message, mapOf("cause" to "CommitRejectionException"))
                 } catch (e: SecurityException) {
-                    PlatformSupervisorService.onCameraStopped(activity.applicationContext)
+                    cleanupFailedStart(reservedGen, monitoringGen)
                     result.error("PERMISSION_DENIED", e.message, null)
                 } catch (e: IllegalArgumentException) {
-                    PlatformSupervisorService.onCameraStopped(activity.applicationContext)
+                    cleanupFailedStart(reservedGen, monitoringGen)
                     result.error("INVALID_CONFIGURATION", e.message, null)
                 } catch (e: Exception) {
-                    PlatformSupervisorService.onCameraStopped(activity.applicationContext)
+                    cleanupFailedStart(reservedGen, monitoringGen)
                     result.error("CAPTURE_ERROR", e.localizedMessage, mapOf("cause" to e.javaClass.simpleName))
                 }
             }
         }
     }
 
-    private fun handleStopCapture(result: MethodChannel.Result) {
+    private fun stopResourceMonitoringIfIdle(monitoringGen: Long? = null) {
+        PlatformSupervisorService.stopCameraResourceMonitoringIfCameraIdle(
+            coordinator = captureEngine.coordinator,
+            expectedMonitoringGeneration = monitoringGen
+        )
+    }
+
+    private fun cleanupFailedStart(reservedGen: Int, monitoringGen: Long) {
+        captureEngine.coordinator.abortPendingStart(reservedGen)
+        stopResourceMonitoringIfIdle(monitoringGen)
+        stopSupervisorIfNoActiveOrPendingCapture(expectedGeneration = reservedGen)
+    }
+
+    private fun stopSupervisorIfNoActiveOrPendingCapture(expectedGeneration: Int? = null) {
+        val coordinator = captureEngine.coordinator
+        val decision = coordinator.evaluateSupervisorShutdownDecision(expectedGeneration)
+        if (!decision.shouldStopSupervisor) {
+            return
+        }
+        PlatformSupervisorService.onCameraStopped(
+            context = activity.applicationContext,
+            coordinator = coordinator,
+            decision = decision
+        )
+    }
+
+    private fun handleStopCapture(call: MethodCall, result: MethodChannel.Result) {
+        ensureEngineStateListener()
         try {
-            PlatformSupervisorService.onCameraStopped(activity.applicationContext)
-            val stopped = captureEngine.stopCapture()
+            val targetGeneration = call.argument<Int>("generation")
+            val stopped = captureEngine.stopCapture(targetGeneration = targetGeneration)
+            // Supervisor shutdown is authorized ONLY if stop actually succeeded
+            // AND there is no active or pending capture remaining (Phase 21.6.3.2.2 / Phase 21.6.3.2.9 / Phase 21.6.3.2.10)
+            if (stopped) {
+                stopResourceMonitoringIfIdle()
+                stopSupervisorIfNoActiveOrPendingCapture(expectedGeneration = targetGeneration)
+            }
             result.success(stopped)
         } catch (e: Exception) {
             result.error("STOP_CAPTURE_FAILED", e.localizedMessage, null)
@@ -218,6 +363,7 @@ class CameraEngineHandler(
     }
 
     private fun handleSwitchCamera(call: MethodCall, result: MethodChannel.Result) {
+        ensureEngineStateListener()
         val cameraId = call.argument<String>("cameraId")
         if (cameraId == null) {
             result.error("INVALID_ARGUMENTS", "cameraId is required to switch camera", null)
@@ -229,6 +375,18 @@ class CameraEngineHandler(
 
         try {
             val metadata = captureEngine.switchCamera(cameraId, width, height, fps)
+            val codecName = metadata["codecName"] as? String
+            val isHw = (metadata["isHardwareAccelerated"] as? Boolean) ?: false
+            PlatformSupervisorService.nativeWebRtcPeerAdapter.updateCaptureGenerationContext(
+                cameraId = (metadata["cameraId"] as? String) ?: cameraId,
+                generation = (metadata["captureGeneration"] as? Int) ?: captureEngine.currentGeneration,
+                isHardwareEncoder = isHw
+            )
+            PlatformSupervisorService.mediaSessionCoordinator.updateEncoderMetadata(
+                isHardwareEncoderAvailable = isHw || (!codecName.isNullOrBlank() && codecName != "NONE" && codecName != "UNKNOWN"),
+                selectedCodecName = codecName,
+                isBrowserCodecCompatibilityVerified = false
+            )
             result.success(metadata)
         } catch (e: Exception) {
             result.error("SWITCH_CAMERA_FAILED", e.localizedMessage, null)
@@ -236,21 +394,127 @@ class CameraEngineHandler(
     }
 
     private fun handleGetCaptureState(result: MethodChannel.Result) {
+        ensureEngineStateListener()
         try {
-            result.success(captureEngine.getCaptureMetadata())
+            val metadata = HashMap(captureEngine.getCaptureMetadata()).apply {
+                put("isPausedByThermalCritical", PlatformSupervisorService.isCameraPausedByThermalCritical)
+                put("thermalCriticalPauseGeneration", PlatformSupervisorService.lastThermalCriticalPauseGeneration)
+            }
+            result.success(metadata)
         } catch (e: Exception) {
             result.error("GET_CAPTURE_STATE_FAILED", e.localizedMessage, null)
         }
     }
 
+    private fun handleAttachPreview(result: MethodChannel.Result) {
+        ensureEngineStateListener()
+        try {
+            val metadata = captureEngine.attachPreview(flutterEngine.renderer)
+            result.success(metadata)
+        } catch (e: Exception) {
+            result.error("ATTACH_PREVIEW_FAILED", e.localizedMessage, null)
+        }
+    }
+
+    private fun handleDetachPreview(result: MethodChannel.Result) {
+        ensureEngineStateListener()
+        try {
+            val detached = captureEngine.detachPreview()
+            result.success(detached)
+        } catch (e: Exception) {
+            result.error("DETACH_PREVIEW_FAILED", e.localizedMessage, null)
+        }
+    }
+
+    private fun handleGetResourceTelemetry(result: MethodChannel.Result) {
+        try {
+            result.success(PlatformSupervisorService.probeResourceTelemetry(activity.applicationContext).toMap())
+        } catch (e: Exception) {
+            result.error("RESOURCE_TELEMETRY_FAILED", e.localizedMessage, null)
+        }
+    }
+
+    private fun handleGetMediaTransportFoundationState(result: MethodChannel.Result) {
+        try {
+            val capMeta = captureEngine.getCaptureMetadata()
+            val codecName = capMeta["codecName"] as? String
+            val isHw = (capMeta["isHardwareAccelerated"] as? Boolean) ?: false
+            PlatformSupervisorService.mediaSessionCoordinator.updateEncoderMetadata(
+                isHardwareEncoderAvailable = isHw || (!codecName.isNullOrBlank() && codecName != "NONE" && codecName != "UNKNOWN"),
+                selectedCodecName = codecName,
+                isBrowserCodecCompatibilityVerified = false // Explicit Phase 22.1/22.2 invariant: verified on real devices in Phase 28
+            )
+            val combined = HashMap(PlatformSupervisorService.mediaSessionCoordinator.getFoundationDiagnosticState())
+            combined["nativeEngine"] = PlatformSupervisorService.nativeWebRtcPeerAdapter.getNativeDiagnosticSnapshot()
+            result.success(combined)
+        } catch (e: Exception) {
+            result.error("MEDIA_FOUNDATION_STATE_FAILED", e.localizedMessage, null)
+        }
+    }
+
+    private fun handleConnectSignaling(call: MethodCall, result: MethodChannel.Result) {
+        val cameraId = call.argument<String>("cameraId")?.trim() ?: ""
+        val deviceId = call.argument<String>("deviceId")?.trim() ?: ""
+        val deviceCredential = call.argument<String>("deviceCredential")?.trim() ?: ""
+        val apiBaseUrl = call.argument<String>("apiBaseUrl")?.trim() ?: ""
+        val signalingUrl = call.argument<String>("signalingUrl")?.trim() ?: ""
+        val allowInsecureDevLocalhost = call.argument<Boolean>("allowInsecureDevLocalhost") ?: false
+
+        if (cameraId.isEmpty() || deviceId.isEmpty() || deviceCredential.isEmpty()) {
+            result.success(false)
+            return
+        }
+        val cameraActive = PlatformSupervisorService.isCameraActive ||
+            captureEngine.isCapturing ||
+            captureEngine.coordinator.activeContext != null
+        if (!cameraActive) {
+            result.success(false)
+            return
+        }
+
+        try {
+            val started = PlatformSupervisorService.connectCameraSignaling(
+                context = activity.applicationContext,
+                signalingUrl = signalingUrl,
+                cameraId = cameraId,
+                deviceId = deviceId,
+                credential = deviceCredential,
+                allowInsecureDevLocalhost = allowInsecureDevLocalhost,
+                apiBaseUrl = apiBaseUrl
+            )
+            result.success(started)
+        } catch (e: Exception) {
+            result.success(false)
+        }
+    }
+
+    private fun handleDisconnectSignaling(call: MethodCall, result: MethodChannel.Result) {
+        val reason = call.argument<String>("reason")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: "Client requested disconnect"
+        try {
+            PlatformSupervisorService.disconnectCameraSignaling(reason)
+            result.success(true)
+        } catch (_: Exception) {
+            result.success(false)
+        }
+    }
+
     fun cleanUp() {
-        // If Camera capture is active under PlatformSupervisorService, preserve running engine!
-        // Do NOT call stopCapture() or release() on the service-owned engine during Activity teardown.
-        if (!PlatformSupervisorService.isCameraActive) {
+        isCleanedUp = true
+        PlatformSupervisorService.clearResourceTelemetryUiListener(resourceTelemetryListener)
+        PlatformSupervisorService.clearSignalingStateUiListener(signalingUiListener)
+        // If Camera capture is active under PlatformSupervisorService, preserve running engine
+        // AND keep service-owned ResourceProtectionMonitor running in background (Phase 21.7.3)!
+        if (!PlatformSupervisorService.isCameraActive && !PlatformSupervisorService.isCameraSupervisionActiveOrPromoting()) {
+            PlatformSupervisorService.stopCameraResourceMonitoringIfCameraIdle(captureEngine.coordinator)
             PlatformSupervisorService.detachActiveCameraEngine()
             captureEngine.release()
         } else {
-            // Decouple listener to prevent leaking destroyed Activity Context
+            // Safely detach Flutter preview texture so no dead texture or FlutterEngine is leaked
+            try {
+                captureEngine.detachPreview()
+            } catch (_: Exception) {}
+            // Decouple Activity-bound state listener while service-owned monitor & capture remain active
             captureEngine.stateListener = null
         }
         primaryChannel?.setMethodCallHandler(null)

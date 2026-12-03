@@ -29,11 +29,15 @@ enum class CaptureState {
     OPENING,
     CONFIGURING,
     CAPTURING,
+    DEGRADED_NO_PREVIEW,
     STOPPING,
     ERROR;
 
     val isCapturing: Boolean
         get() = this == CAPTURING
+
+    val isDegraded: Boolean
+        get() = this == DEGRADED_NO_PREVIEW
 }
 
 /**
@@ -46,33 +50,40 @@ interface CaptureStateListener {
 }
 
 /**
- * CameraCaptureEngine — Native Android Camera2 Hardware Capture Engine (Phase 21.4.4.2).
+ * CameraCaptureEngine — Native Android Camera2 Hardware Capture Engine (Phase 21.4.4.2 / 21.5.1.2).
  *
- * Concurrency & Ownership Architecture (Phase 21.4.4.2):
- * 1. Atomic Generation & Ownership: All generation advancement, active-context replacement,
+ * Concurrency & Ownership Architecture (Phase 21.5.1.2):
+ * 1. Independent Service Ownership: CameraCaptureEngine does NOT retain Activity, FlutterView,
+ *    or FlutterEngine references. It can run in PlatformSupervisorService across Activity detachment.
+ * 2. Explicit Preview Lifecycle: TextureRegistry entries are Flutter-owned and can attach/detach
+ *    via attachPreview(textureRegistry) and detachPreview() without stopping native capture.
+ * 3. Background Encoder Continuation: If MediaCodec encoder is active, detaching Flutter preview
+ *    updates repeating request to target only encoderSurface. Capture continues uninterrupted.
+ * 4. Fallback Degradation: If preview is detached and no encoder is available, transitions to
+ *    DEGRADED_NO_PREVIEW rather than claiming active capture or holding dead surfaces.
+ * 5. Atomic Generation & Ownership: All generation advancement, active-context replacement,
  *    and state transitions are serialized via `CaptureGenerationCoordinator` under `stateLock`.
- * 2. Atomic Resource Registration: All asynchronous resource creation (CameraDevice, CameraCaptureSession,
- *    MediaCodecEncoder, SurfaceTexture, Flutter TextureEntry) must register atomically with its owning
- *    context via typed methods (`attachCameraDevice`, `attachCaptureSession`, etc.).
- * 3. Deterministic Single-Owner Outcome: If a context has already been stopped or claimed by cleanup,
- *    incoming resources are rejected immediately and disposed outside all locks. No orphaned resources.
- * 4. Context-Lock-Free Disposal: `CaptureSessionContext.releaseAll()` detaches and nulls all resources
- *    under `cleanupLock`, then releases `cleanupLock` before performing any native hardware teardown.
- * 5. Deterministic Preview Readiness vs. Timeout Arbitration: If preview frames arrive before or
- *    with a timeout, the coordinator atomically confirms readiness and prevents capture termination.
  */
 class CameraCaptureEngine(
     private val context: Context,
-    private val flutterEngine: FlutterEngine,
     stateListener: CaptureStateListener? = null
 ) {
+    // Secondary constructor for backwards compatibility with legacy callers
+    constructor(
+        context: Context,
+        @Suppress("UNUSED_PARAMETER") flutterEngine: FlutterEngine?,
+        stateListener: CaptureStateListener? = null
+    ) : this(context, stateListener)
+
     companion object {
         private const val TAG = "CameraCaptureEngine"
         private const val FRAME_START_TIMEOUT_MS = 5000L
     }
 
+    val captureLifecycleLock = Any()
+
     private val cameraManager = context.applicationContext.getSystemService(Context.CAMERA_SERVICE) as CameraManager
-    private val coordinator = CaptureGenerationCoordinator(stateListener)
+    internal val coordinator = CaptureGenerationCoordinator(stateListener)
 
     var stateListener: CaptureStateListener? = stateListener
         set(value) {
@@ -83,6 +94,38 @@ class CameraCaptureEngine(
     // Background Threading
     private var backgroundThread: HandlerThread? = null
     private var backgroundHandler: Handler? = null
+
+    @Volatile
+    private var encodedVideoSink: EncodedVideoSink? = null
+
+    @Volatile
+    private var latestSpsPpsConfig: ByteArray? = null
+
+    fun attachEncodedVideoSink(sink: EncodedVideoSink) {
+        encodedVideoSink = sink
+        latestSpsPpsConfig?.let { cfg ->
+            val gen = coordinator.activeContext?.generation ?: 0
+            if (gen > 0) {
+                try {
+                    sink.onSpsPpsConfig(gen, cfg)
+                } catch (_: Exception) {}
+            }
+        }
+    }
+
+    fun detachEncodedVideoSink(sink: EncodedVideoSink) {
+        if (encodedVideoSink === sink) {
+            encodedVideoSink = null
+        }
+    }
+
+    fun requestKeyFrameForGeneration(expectedGeneration: Int? = null): Boolean {
+        val ctx = coordinator.activeContext ?: return false
+        if (expectedGeneration != null && ctx.generation != expectedGeneration) {
+            return false
+        }
+        return ctx.mediaCodecEncoder?.requestKeyFrame() ?: false
+    }
 
     val state: CaptureState
         get() = coordinator.state
@@ -204,8 +247,10 @@ class CameraCaptureEngine(
         width: Int = 1280,
         height: Int = 720,
         fps: Int = 30,
-        enableEncoder: Boolean = true
-    ): Map<String, Any?> {
+        enableEncoder: Boolean = true,
+        textureRegistry: TextureRegistry? = null,
+        reservedGeneration: Int? = null
+    ): Map<String, Any?> = synchronized(captureLifecycleLock) {
         val hasPermission = ContextCompat.checkSelfPermission(
             context.applicationContext,
             Manifest.permission.CAMERA
@@ -224,8 +269,14 @@ class CameraCaptureEngine(
             list[0]
         }
 
-        // 1. Advance generation and replace active context atomically under coordinator lock
-        val (sessionCtx, oldCtxToRelease) = coordinator.advanceGeneration(selectedId, width, height, fps)
+        // 1. Advance generation and replace active context atomically under coordinator lock (Phase 21.6.3.2.2)
+        val (sessionCtx, oldCtxToRelease) = coordinator.advanceGeneration(
+            selectedId = selectedId,
+            width = width,
+            height = height,
+            fps = fps,
+            reservedGeneration = reservedGeneration
+        )
 
         // 2. Perform native teardown of superseded generation OUTSIDE of lock to prevent HandlerThread deadlocks
         oldCtxToRelease?.releaseAll()
@@ -284,28 +335,38 @@ class CameraCaptureEngine(
                 handler.postDelayed(timeoutRunnable, FRAME_START_TIMEOUT_MS)
             }
 
-            // Allocate Flutter zero-copy surface texture
-            val entry = flutterEngine.renderer.createSurfaceTexture()
-            val surfaceTexture = entry.surfaceTexture()
-            surfaceTexture.setDefaultBufferSize(width, height)
-            val previewSrf = Surface(surfaceTexture)
+            // Allocate Flutter zero-copy surface texture if TextureRegistry is supplied
+            if (textureRegistry != null) {
+                val entry = textureRegistry.createSurfaceTexture()
+                val surfaceTexture = entry.surfaceTexture()
+                surfaceTexture.setDefaultBufferSize(width, height)
+                val previewSrf = Surface(surfaceTexture)
 
-            // Atomically attach preview resources; if context was stopped/cleaned up, they are immediately disposed
-            val previewAttached = sessionCtx.attachPreviewResources(entry, surfaceTexture, previewSrf)
-            if (!previewAttached) {
-                Log.w(TAG, "Preview resources rejected for generation ${sessionCtx.generation}: context already stopped or cleaned up")
-                return coordinator.getCaptureMetadata()
-            }
-
-            // Register OnFrameAvailableListener on SurfaceTexture tied strictly to this generation
-            surfaceTexture.setOnFrameAvailableListener(object : SurfaceTexture.OnFrameAvailableListener {
-                override fun onFrameAvailable(st: SurfaceTexture) {
-                    val isReady = coordinator.onPreviewFrameAvailable(sessionCtx)
-                    if (isReady) {
-                        sessionCtx.timeoutRunnable?.let { handler.removeCallbacks(it) }
-                    }
+                // Atomically attach preview resources; if context was stopped/cleaned up, they are immediately disposed
+                val previewAttached = sessionCtx.attachPreviewResources(entry, surfaceTexture, previewSrf)
+                if (!previewAttached) {
+                    Log.w(TAG, "Preview resources rejected for generation ${sessionCtx.generation}: context already stopped or cleaned up")
+                    return coordinator.getCaptureMetadata()
                 }
-            }, handler)
+
+                // Register OnFrameAvailableListener on SurfaceTexture tied strictly to this generation
+                surfaceTexture.setOnFrameAvailableListener(object : SurfaceTexture.OnFrameAvailableListener {
+                    override fun onFrameAvailable(st: SurfaceTexture) {
+                        val isReady = coordinator.onPreviewFrameAvailable(sessionCtx)
+                        if (isReady) {
+                            sessionCtx.timeoutRunnable?.let { handler.removeCallbacks(it) }
+                        }
+                    }
+                }, handler)
+            } else if (!enableEncoder) {
+                val err = "Cannot start capture without a preview texture or an active encoder"
+                val applied = coordinator.handleHalError(sessionCtx, "INVALID_CONFIGURATION", err)
+                sessionCtx.releaseAll()
+                if (applied) {
+                    stateListener?.onError("INVALID_CONFIGURATION", err)
+                }
+                throw IllegalArgumentException(err)
+            }
 
             // Attempt MediaCodec H.264 Encoder preparation
             if (enableEncoder && coordinator.isGenerationActive(sessionCtx)) {
@@ -317,9 +378,32 @@ class CameraCaptureEngine(
                         listener = object : EncodedFrameListener {
                             override fun onCodecConfig(spsPpsData: ByteArray) {
                                 Log.d(TAG, "MediaCodec SPS/PPS config received (${spsPpsData.size} bytes)")
+                                if (!coordinator.isGenerationActive(sessionCtx)) return
+                                val copy = spsPpsData.copyOf()
+                                latestSpsPpsConfig = copy
+                                try {
+                                    encodedVideoSink?.onSpsPpsConfig(sessionCtx.generation, copy)
+                                } catch (e: Exception) {
+                                    Log.w(TAG, "Non-fatal sink SPS/PPS forwarding error: ${e.message}")
+                                }
                             }
 
-                            override fun onEncodedFrame(data: ByteArray, isKeyFrame: Boolean, timestampUs: Long) {}
+                            override fun onEncodedFrame(data: ByteArray, isKeyFrame: Boolean, timestampUs: Long) {
+                                if (!coordinator.isGenerationActive(sessionCtx)) return
+                                try {
+                                    encodedVideoSink?.onEncodedVideoFrame(
+                                        EncodedVideoFramePacket(
+                                            captureGeneration = sessionCtx.generation,
+                                            spsPpsConfig = latestSpsPpsConfig,
+                                            payload = data,
+                                            isKeyFrame = isKeyFrame,
+                                            presentationTimeUs = timestampUs
+                                        )
+                                    )
+                                } catch (e: Exception) {
+                                    Log.w(TAG, "Non-fatal sink frame forwarding error: ${e.message}")
+                                }
+                            }
 
                             override fun onFormatChanged(format: MediaFormat) {
                                 Log.i(TAG, "MediaCodec output format changed: $format")
@@ -352,12 +436,41 @@ class CameraCaptureEngine(
             // Open native Camera2 device
             cameraManager.openCamera(selectedId, object : CameraDevice.StateCallback() {
                 override fun onOpened(camera: CameraDevice) {
+                    val openedId = camera.id
+                    val openedFacing = try {
+                        val chars = cameraManager.getCameraCharacteristics(openedId)
+                        when (chars.get(CameraCharacteristics.LENS_FACING)) {
+                            CameraCharacteristics.LENS_FACING_FRONT -> "FRONT"
+                            CameraCharacteristics.LENS_FACING_BACK -> "BACK"
+                            CameraCharacteristics.LENS_FACING_EXTERNAL -> "EXTERNAL"
+                            else -> "UNKNOWN"
+                        }
+                    } catch (_: Throwable) {
+                        "UNKNOWN"
+                    }
+                    val openedOrientation = try {
+                        val chars = cameraManager.getCameraCharacteristics(openedId)
+                        chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0
+                    } catch (_: Throwable) {
+                        0
+                    }
+
+                    // Validate generation authority before attaching CameraDevice (Phase 21.6.3.2.2)
+                    if (!coordinator.isGenerationActive(sessionCtx)) {
+                        Log.i(TAG, "Camera onOpened discarded before attach: generation ${sessionCtx.generation} is no longer active")
+                        try { camera.close() } catch (_: Throwable) {}
+                        sessionCtx.releaseAll()
+                        return
+                    }
+
                     // 1. Atomically attach CameraDevice under cleanupLock with duplicate protection
-                    val cameraAttached = sessionCtx.attachCameraDevice(camera)
+                    val cameraAttached = sessionCtx.attachCameraDevice(camera, openedFacing)
                     if (!cameraAttached) {
                         Log.w(TAG, "Camera device rejected on onOpened: context stopped, cleaned up, or duplicate attachment (gen=${sessionCtx.generation})")
                         return
                     }
+
+                    coordinator.updateHardwareInfo(openedFacing, openedOrientation)
 
                     // 2. Authorize onOpened with coordinator under stateLock
                     val authorized = coordinator.authorizeOnOpened(sessionCtx)
@@ -378,16 +491,18 @@ class CameraCaptureEngine(
                 }
 
                 override fun onDisconnected(camera: CameraDevice) {
+                    try { camera.close() } catch (_: Throwable) {}
+                    val msg = "Camera $selectedId disconnected by OS"
                     val applied = coordinator.handleHalError(
                         sessionCtx,
                         "CAMERA_DISCONNECTED",
-                        "Camera $selectedId disconnected by OS"
+                        msg
                     )
                     if (applied) {
-                        Log.w(TAG, "Camera $selectedId disconnected by OS")
+                        Log.w(TAG, msg)
                         sessionCtx.timeoutRunnable?.let { handler.removeCallbacks(it) }
                         sessionCtx.releaseAll()
-                        coordinator.transitionSessionState(sessionCtx, CaptureState.IDLE)
+                        stateListener?.onError("CAMERA_DISCONNECTED", msg)
                     } else {
                         Log.i(TAG, "Stale onDisconnected ignored for generation ${sessionCtx.generation}")
                         sessionCtx.releaseAll()
@@ -395,6 +510,7 @@ class CameraCaptureEngine(
                 }
 
                 override fun onError(camera: CameraDevice, error: Int) {
+                    try { camera.close() } catch (_: Throwable) {}
                     val errorName = when (error) {
                         ERROR_CAMERA_IN_USE -> "ERROR_CAMERA_IN_USE"
                         ERROR_MAX_CAMERAS_IN_USE -> "ERROR_MAX_CAMERAS_IN_USE"
@@ -415,21 +531,30 @@ class CameraCaptureEngine(
                         sessionCtx.releaseAll()
                     }
                 }
+
+                override fun onClosed(camera: CameraDevice) {
+                    super.onClosed(camera)
+                    Log.d(TAG, "Camera device closed terminally: ${camera.id} (gen=${sessionCtx.generation})")
+                    sessionCtx.onCameraDeviceClosed(camera)
+                }
             }, handler)
 
             return coordinator.getCaptureMetadata()
         } catch (e: Exception) {
-            sessionCtx.releaseAll()
             val msg = "startCapture failed: ${e.message}"
             Log.e(TAG, msg, e)
-            coordinator.transitionSessionState(sessionCtx, CaptureState.ERROR, msg)
-            stateListener?.onError("START_CAPTURE_FAILED", msg)
+            val applied = coordinator.handleHalError(sessionCtx, "START_CAPTURE_FAILED", msg)
+            sessionCtx.releaseAll()
+            if (applied) {
+                stateListener?.onError("START_CAPTURE_FAILED", msg)
+            }
             throw e
         }
     }
 
     /**
-     * Configures the Camera2 capture session with automatic fallback from dual-surface to preview-only.
+     * Configures the Camera2 capture session with automatic fallback from dual-surface to preview-only
+     * or encoder-only background persistence (Phase 21.5.1.2).
      */
     private fun configureCaptureSession(
         sessionCtx: CaptureSessionContext,
@@ -438,9 +563,16 @@ class CameraCaptureEngine(
         handler: Handler
     ) {
         val previewSrf = sessionCtx.previewSurface
-        if (previewSrf == null) {
+        val encSrf = sessionCtx.encoderSurface
+
+        if (previewSrf == null && encSrf == null) {
+            val msg = "No capture surfaces available"
+            val applied = coordinator.handleHalError(sessionCtx, "NO_SURFACES", msg)
+            sessionCtx.timeoutRunnable?.let { handler.removeCallbacks(it) }
             sessionCtx.releaseAll()
-            coordinator.transitionSessionState(sessionCtx, CaptureState.ERROR, "Preview surface not available")
+            if (applied) {
+                stateListener?.onError("NO_SURFACES", msg)
+            }
             return
         }
 
@@ -452,27 +584,42 @@ class CameraCaptureEngine(
 
         // Dual-surface eligibility check
         val canAttemptDualSurface = sessionCtx.isDualSurfaceActive &&
-                sessionCtx.encoderSurface != null &&
-                isDualSurfaceSessionSupported(camera, previewSrf, sessionCtx.encoderSurface!!)
+                previewSrf != null &&
+                encSrf != null &&
+                isDualSurfaceSessionSupported(camera, previewSrf, encSrf)
 
-        if (sessionCtx.isDualSurfaceActive && !canAttemptDualSurface) {
+        if (sessionCtx.isDualSurfaceActive && previewSrf != null && !canAttemptDualSurface) {
             Log.w(TAG, "Dual-surface not supported by device HAL. Reverting to preview-only.")
             sessionCtx.releaseEncoderOnly()
         }
 
         val surfaces = mutableListOf<Surface>()
-        surfaces.add(previewSrf)
-        if (sessionCtx.isDualSurfaceActive && sessionCtx.encoderSurface != null) {
-            surfaces.add(sessionCtx.encoderSurface!!)
+        if (previewSrf != null) {
+            surfaces.add(previewSrf)
         }
+        if (sessionCtx.isDualSurfaceActive && encSrf != null) {
+            surfaces.add(encSrf)
+        }
+
+        val closureBarrier = SessionClosureBarrier(
+            generation = sessionCtx.generation,
+            sessionIndex = 0,
+            owningDevice = camera,
+            deviceGeneration = sessionCtx.generation,
+            textureEntry = sessionCtx.textureEntry,
+            surfaceTexture = sessionCtx.surfaceTexture,
+            previewSurface = previewSrf
+        )
+        closureBarrier.bindOwningDevice(camera, sessionCtx.generation)
 
         try {
             camera.createCaptureSession(
                 surfaces,
                 object : CameraCaptureSession.StateCallback() {
                     override fun onConfigured(session: CameraCaptureSession) {
-                        // 1. Atomically attach CameraCaptureSession under cleanupLock with duplicate protection
-                        val sessionAttached = sessionCtx.attachCaptureSession(session)
+                        closureBarrier.bindSession(session)
+                        // 1. Atomically attach CameraCaptureSession with SessionClosureBarrier under cleanupLock
+                        val sessionAttached = sessionCtx.attachCaptureSession(session, closureBarrier)
                         if (!sessionAttached) {
                             Log.w(TAG, "Capture session rejected on onConfigured: context stopped, cleaned up, or duplicate attachment (gen=${sessionCtx.generation})")
                             return
@@ -494,16 +641,18 @@ class CameraCaptureEngine(
                         }
 
                         try {
-                            val template = if (sessionCtx.isDualSurfaceActive) {
+                            val template = if (encSrf != null) {
                                 CameraDevice.TEMPLATE_RECORD
                             } else {
                                 CameraDevice.TEMPLATE_PREVIEW
                             }
 
                             val requestBuilder = camera.createCaptureRequest(template).apply {
-                                addTarget(previewSrf)
-                                if (sessionCtx.isDualSurfaceActive && sessionCtx.encoderSurface != null) {
-                                    addTarget(sessionCtx.encoderSurface!!)
+                                if (previewSrf != null) {
+                                    addTarget(previewSrf)
+                                }
+                                if (sessionCtx.isDualSurfaceActive && encSrf != null) {
+                                    addTarget(encSrf)
                                 }
                                 set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, aeFpsRange)
                                 set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO)
@@ -529,6 +678,10 @@ class CameraCaptureEngine(
                                         val isReady = coordinator.onCaptureRequestStarted(sessionCtx, timestamp, frameNumber)
                                         if (isReady) {
                                             sessionCtx.timeoutRunnable?.let { handler.removeCallbacks(it) }
+                                        } else if (previewSrf == null && encSrf != null) {
+                                            // In encoder-only background capture, no preview frames arrive
+                                            coordinator.transitionSessionState(sessionCtx, CaptureState.CAPTURING)
+                                            sessionCtx.timeoutRunnable?.let { handler.removeCallbacks(it) }
                                         }
                                     }
 
@@ -546,14 +699,18 @@ class CameraCaptureEngine(
                         } catch (e: Exception) {
                             val msg = "Failed to start repeating capture request: ${e.message}"
                             Log.e(TAG, msg, e)
+                            val applied = coordinator.handleHalError(sessionCtx, "CAPTURE_REQUEST_FAILED", msg)
                             sessionCtx.timeoutRunnable?.let { handler.removeCallbacks(it) }
                             sessionCtx.releaseAll()
-                            coordinator.transitionSessionState(sessionCtx, CaptureState.ERROR, msg)
-                            stateListener?.onError("CAPTURE_REQUEST_FAILED", msg)
+                            if (applied) {
+                                stateListener?.onError("CAPTURE_REQUEST_FAILED", msg)
+                            }
                         }
                     }
 
                     override fun onConfigureFailed(session: CameraCaptureSession) {
+                        closureBarrier.onConfigurationFailed(session, sessionCtx.generation)
+
                         if (!coordinator.isGenerationActive(sessionCtx)) {
                             Log.i(TAG, "Stale onConfigureFailed discarded for generation ${sessionCtx.generation}")
                             sessionCtx.releaseAll()
@@ -592,7 +749,8 @@ class CameraCaptureEngine(
 
                     override fun onClosed(session: CameraCaptureSession) {
                         super.onClosed(session)
-                        Log.d(TAG, "Camera capture session closed")
+                        Log.d(TAG, "Camera capture session closed (gen=${sessionCtx.generation})")
+                        closureBarrier.onSessionClosed(session)
                     }
                 },
                 handler
@@ -600,31 +758,53 @@ class CameraCaptureEngine(
         } catch (e: Exception) {
             val msg = "Failed to create capture session: ${e.message}"
             Log.e(TAG, msg, e)
+            val applied = coordinator.handleHalError(sessionCtx, "SESSION_CREATION_FAILED", msg)
             sessionCtx.timeoutRunnable?.let { handler.removeCallbacks(it) }
             sessionCtx.releaseAll()
-            coordinator.transitionSessionState(sessionCtx, CaptureState.ERROR, msg)
-            stateListener?.onError("SESSION_CREATION_FAILED", msg)
+            if (applied) {
+                stateListener?.onError("SESSION_CREATION_FAILED", msg)
+            }
         }
     }
 
+    val currentGeneration: Int
+        get() = coordinator.activeContext?.generation ?: coordinator.generation
+
     /**
      * Stops native camera capture safely and releases all generation resources outside of stateLock. Idempotent.
+     * If targetGeneration is provided and does not match the active session context, the stop operation is skipped (Phase 21.5.1.6).
      */
-    fun stopCapture(): Boolean {
-        val (ctxToRelease, didStop) = coordinator.stopSession()
-        if (!didStop && ctxToRelease == null) {
-            Log.d(TAG, "stopCapture: already IDLE")
-            return true
+    fun stopCapture(targetGeneration: Int? = null): Boolean = synchronized(captureLifecycleLock) {
+        val (ctxToRelease, didStop) = coordinator.stopSession(targetGeneration)
+        if (!didStop) {
+            Log.d(TAG, "stopCapture: targetGeneration=$targetGeneration skipped (already stopped or generation moved)")
+            return false
         }
 
-        backgroundHandler?.let { handler ->
-            ctxToRelease?.timeoutRunnable?.let { handler.removeCallbacks(it) }
+        ctxToRelease?.let { ctx ->
+            backgroundHandler?.let { handler ->
+                ctx.timeoutRunnable?.let { handler.removeCallbacks(it) }
+            }
+            // Perform native resource teardown OUTSIDE of stateLock to prevent HandlerThread deadlocks
+            ctx.releaseAll()
+            latestSpsPpsConfig = null
+            try {
+                encodedVideoSink?.onCaptureGenerationInvalidated(ctx.generation, "CAPTURE_STOPPED")
+            } catch (_: Exception) {}
         }
 
-        // Perform native resource teardown OUTSIDE of stateLock to prevent HandlerThread deadlocks
-        ctxToRelease?.releaseAll()
-        stopBackgroundThread()
+        if (coordinator.evaluateSupervisorShutdownDecision().shouldStopSupervisor) {
+            stopBackgroundThread()
+        }
         return true
+    }
+
+    /**
+     * Scoped teardown for a specific capture generation (Phase 21.5.1.6).
+     * Prevents an old teardown worker from stopping a newer capture generation on the same engine.
+     */
+    fun stopCaptureForGeneration(targetGeneration: Int): Boolean {
+        return stopCapture(targetGeneration)
     }
 
     /**
@@ -649,6 +829,312 @@ class CameraCaptureEngine(
             )
         }
         return coordinator.getCaptureMetadata()
+    }
+
+    /**
+     * Attaches a new Flutter preview surface texture from the given TextureRegistry (Phase 21.5.1.4).
+     * Reconfigures a replacement CameraCaptureSession configured with the new preview surface
+     * (+ active encoder surface if present).
+     * Binds the new preview surfaces to a SessionClosureBarrier.
+     * Keeps the existing session and surfaces valid until replacement is configured and old session
+     * has completed asynchronous closure via onClosed().
+     */
+    fun attachPreview(textureRegistry: TextureRegistry): Map<String, Any?> {
+        val sessionCtx = coordinator.activeContext
+        if (sessionCtx == null || sessionCtx.isStopped || sessionCtx.isReleased) {
+            Log.w(TAG, "attachPreview called but no active session context exists")
+            return coordinator.getCaptureMetadata()
+        }
+
+        startBackgroundThread()
+        val handler = backgroundHandler ?: run {
+            Log.e(TAG, "attachPreview: backgroundHandler is null")
+            return coordinator.getCaptureMetadata()
+        }
+
+        try {
+            val entry = textureRegistry.createSurfaceTexture()
+            val surfaceTexture = entry.surfaceTexture()
+            surfaceTexture.setDefaultBufferSize(sessionCtx.width, sessionCtx.height)
+            val newPreviewSrf = Surface(surfaceTexture)
+
+            val newBarrier = SessionClosureBarrier(
+                generation = sessionCtx.generation,
+                sessionIndex = 1,
+                owningDevice = camera,
+                deviceGeneration = sessionCtx.generation,
+                textureEntry = entry,
+                surfaceTexture = surfaceTexture,
+                previewSurface = newPreviewSrf
+            )
+            camera?.let { newBarrier.bindOwningDevice(it, sessionCtx.generation) }
+
+            val camera = sessionCtx.cameraDevice
+            if (camera != null && coordinator.isGenerationActive(sessionCtx)) {
+                // CameraDevice is opened: configure a replacement session with the new preview surface (+ encoder if active)
+                val newSurfaces = mutableListOf<Surface>(newPreviewSrf)
+                if (sessionCtx.isDualSurfaceActive && sessionCtx.encoderSurface != null) {
+                    newSurfaces.add(sessionCtx.encoderSurface!!)
+                }
+
+                camera.createCaptureSession(
+                    newSurfaces,
+                    object : CameraCaptureSession.StateCallback() {
+                        override fun onConfigured(newSession: CameraCaptureSession) {
+                            newBarrier.bindSession(newSession)
+                            if (!coordinator.isGenerationActive(sessionCtx)) {
+                                try { newSession.close() } catch (_: Throwable) {}
+                                newBarrier.onConfigurationFailed(newSession, sessionCtx.generation)
+                                return
+                            }
+
+                            // 1. Atomically replace capture session and register new barrier on context
+                            // The old barrier moves into pendingClosureBarriers!
+                            val oldSession = sessionCtx.replaceCaptureSession(newSession, newBarrier)
+
+                            // 2. Clear old preview pointers and assign new ones under lock
+                            val oldResources = sessionCtx.replacePreviewResources(entry, surfaceTexture, newPreviewSrf)
+
+                            // 3. Close old session outside locks
+                            // CRITICAL HAL INVARIANT: The old surfaces (oldResources) MUST NOT be released here!
+                            // They are encapsulated in oldSession's SessionClosureBarrier and will be released
+                            // strictly when oldSession's onClosed() callback fires!
+                            try { oldSession?.close() } catch (_: Throwable) {}
+
+                            // If oldSession was already null, ensure oldResources are safely released
+                            if (oldSession == null) {
+                                try { oldResources?.second?.setOnFrameAvailableListener(null) } catch (_: Throwable) {}
+                                try { oldResources?.third?.release() } catch (_: Throwable) {}
+                                try { oldResources?.first?.release() } catch (_: Throwable) {}
+                            }
+
+                            // 4. Register frame listener on the new surface texture
+                            surfaceTexture.setOnFrameAvailableListener(object : SurfaceTexture.OnFrameAvailableListener {
+                                override fun onFrameAvailable(st: SurfaceTexture) {
+                                    val isReady = coordinator.onPreviewFrameAvailable(sessionCtx)
+                                    if (isReady) {
+                                        sessionCtx.timeoutRunnable?.let { handler.removeCallbacks(it) }
+                                    }
+                                }
+                            }, handler)
+
+                            // 5. Submit repeating capture request targeting new preview surface (+ encoder surface)
+                            try {
+                                val template = if (sessionCtx.encoderSurface != null) {
+                                    CameraDevice.TEMPLATE_RECORD
+                                } else {
+                                    CameraDevice.TEMPLATE_PREVIEW
+                                }
+                                val requestBuilder = camera.createCaptureRequest(template).apply {
+                                    addTarget(newPreviewSrf)
+                                    if (sessionCtx.isDualSurfaceActive && sessionCtx.encoderSurface != null) {
+                                        addTarget(sessionCtx.encoderSurface!!)
+                                    }
+                                    set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO)
+                                    set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
+                                    set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_ON)
+                                }
+                                newSession.setRepeatingRequest(
+                                    requestBuilder.build(),
+                                    object : CameraCaptureSession.CaptureCallback() {
+                                        override fun onCaptureStarted(
+                                            session: CameraCaptureSession,
+                                            request: CaptureRequest,
+                                            timestamp: Long,
+                                            frameNumber: Long
+                                        ) {
+                                            coordinator.onCaptureRequestStarted(sessionCtx, timestamp, frameNumber)
+                                        }
+                                    },
+                                    handler
+                                )
+                                coordinator.transitionSessionState(sessionCtx, CaptureState.CAPTURING)
+                            } catch (e: Exception) {
+                                Log.e(TAG, "attachPreview: failed submitting repeating request: ${e.message}", e)
+                                coordinator.transitionSessionState(sessionCtx, CaptureState.ERROR, e.message)
+                            }
+                        }
+
+                        override fun onConfigureFailed(failedSession: CameraCaptureSession) {
+                            try { failedSession.close() } catch (_: Throwable) {}
+                            newBarrier.onConfigurationFailed(failedSession, sessionCtx.generation)
+
+                            if (!coordinator.isGenerationActive(sessionCtx)) return
+                            Log.w(TAG, "attachPreview: replacement session configuration failed for gen ${sessionCtx.generation}")
+                            if (sessionCtx.captureSession == null) {
+                                coordinator.transitionSessionState(
+                                    sessionCtx,
+                                    CaptureState.DEGRADED_NO_PREVIEW,
+                                    "Failed to configure camera session for preview attachment"
+                                )
+                            }
+                        }
+
+                        override fun onClosed(session: CameraCaptureSession) {
+                            super.onClosed(session)
+                            newBarrier.onSessionClosed(session)
+                        }
+                    },
+                    handler
+                )
+            } else {
+                // CameraDevice not yet opened: attach resources directly to context
+                val attached = sessionCtx.attachPreviewResources(entry, surfaceTexture, newPreviewSrf)
+                if (!attached) {
+                    Log.w(TAG, "attachPreview: preview resources rejected for gen ${sessionCtx.generation}")
+                }
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "attachPreview failed: ${e.message}", e)
+        }
+
+        return coordinator.getCaptureMetadata()
+    }
+
+    /**
+     * Detaches the Flutter preview surface texture safely (Phase 21.5.1.4).
+     *
+     * A. If MediaCodec encoder is active:
+     *    1. Creates a replacement CameraCaptureSession configured ONLY with encoderSurface.
+     *    2. Waits for new session configuration before closing old session.
+     *    3. Defers old preview surface release strictly to oldSession's onClosed() callback.
+     *    4. Encoder streaming continues uninterrupted.
+     *
+     * B. If no encoder is active:
+     *    1. Closes existing session and defers preview surface release to onClosed().
+     *    2. Transitions to DEGRADED_NO_PREVIEW while keeping CameraDevice open.
+     */
+    fun detachPreview(): Boolean {
+        val sessionCtx = coordinator.activeContext ?: return true
+        if (!coordinator.isGenerationActive(sessionCtx)) return true
+
+        val hasEncoder = sessionCtx.isDualSurfaceActive && sessionCtx.encoderSurface != null
+        val camera = sessionCtx.cameraDevice
+        val handler = backgroundHandler
+
+        if (hasEncoder && camera != null && handler != null) {
+            // Case A: Encoder active: reconfigure Camera2 session with encoderSurface alone
+            try {
+                // Invalidate or stop old repeating request
+                try { sessionCtx.captureSession?.stopRepeating() } catch (_: Throwable) {}
+
+                val encoderOnlyBarrier = SessionClosureBarrier(
+                    generation = sessionCtx.generation,
+                    sessionIndex = 2,
+                    owningDevice = camera,
+                    deviceGeneration = sessionCtx.generation
+                )
+                encoderOnlyBarrier.bindOwningDevice(camera, sessionCtx.generation)
+
+                camera.createCaptureSession(
+                    listOf(sessionCtx.encoderSurface!!),
+                    object : CameraCaptureSession.StateCallback() {
+                        override fun onConfigured(newSession: CameraCaptureSession) {
+                            encoderOnlyBarrier.bindSession(newSession)
+                            if (!coordinator.isGenerationActive(sessionCtx)) {
+                                try { newSession.close() } catch (_: Throwable) {}
+                                encoderOnlyBarrier.onConfigurationFailed(newSession, sessionCtx.generation)
+                                return
+                            }
+
+                            // 1. Atomically replace capture session
+                            // Old barrier moves into pendingClosureBarriers
+                            val oldSession = sessionCtx.replaceCaptureSession(newSession, encoderOnlyBarrier)
+
+                            // 2. Clear active preview pointers from context without destroying surfaces
+                            sessionCtx.clearActivePreviewPointers()
+
+                            // 3. Initiate closure of old session
+                            // CRITICAL HAL INVARIANT: Preview surfaces are NOT released here!
+                            // They are held by oldSession's SessionClosureBarrier and will be released
+                            // strictly when oldSession's onClosed() callback fires!
+                            try { oldSession?.close() } catch (_: Throwable) {}
+
+                            // If oldSession was already null, ensure previous preview is detached
+                            if (oldSession == null) {
+                                sessionCtx.detachPreviewOnly()
+                            }
+
+                            // 4. Start repeating request targeting ONLY encoderSurface
+                            try {
+                                val requestBuilder = camera.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
+                                    addTarget(sessionCtx.encoderSurface!!)
+                                    set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO)
+                                    set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
+                                    set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_ON)
+                                }
+                                newSession.setRepeatingRequest(
+                                    requestBuilder.build(),
+                                    object : CameraCaptureSession.CaptureCallback() {
+                                        override fun onCaptureStarted(
+                                            session: CameraCaptureSession,
+                                            request: CaptureRequest,
+                                            timestamp: Long,
+                                            frameNumber: Long
+                                        ) {
+                                            // Encoder background streaming confirmed
+                                        }
+                                    },
+                                    handler
+                                )
+                                coordinator.transitionSessionState(sessionCtx, CaptureState.CAPTURING)
+                                Log.i(TAG, "Encoder-only replacement session operational; preview released via onClosed barrier")
+                            } catch (e: Exception) {
+                                Log.e(TAG, "Failed submitting repeating request to encoder-only session: ${e.message}", e)
+                                coordinator.transitionSessionState(sessionCtx, CaptureState.ERROR, e.message)
+                            }
+                        }
+
+                        override fun onConfigureFailed(failedSession: CameraCaptureSession) {
+                            try { failedSession.close() } catch (_: Throwable) {}
+                            encoderOnlyBarrier.onConfigurationFailed(failedSession, sessionCtx.generation)
+
+                            if (!coordinator.isGenerationActive(sessionCtx)) return
+                            Log.w(TAG, "detachPreview: encoder-only session configuration failed")
+                            sessionCtx.closeSessionAndDetachPreviewWithBarrier {
+                                coordinator.transitionSessionState(
+                                    sessionCtx,
+                                    CaptureState.DEGRADED_NO_PREVIEW,
+                                    "Failed to configure encoder-only session after preview detach"
+                                )
+                            }
+                        }
+
+                        override fun onClosed(session: CameraCaptureSession) {
+                            super.onClosed(session)
+                            encoderOnlyBarrier.onSessionClosed(session)
+                        }
+                    },
+                    handler
+                )
+            } catch (e: Exception) {
+                Log.e(TAG, "detachPreview: error creating encoder-only session: ${e.message}", e)
+                sessionCtx.closeSessionAndDetachPreviewWithBarrier {
+                    coordinator.transitionSessionState(
+                        sessionCtx,
+                        CaptureState.DEGRADED_NO_PREVIEW,
+                        "Error reconfiguring encoder-only session: ${e.message}"
+                    )
+                }
+            }
+        } else {
+            // Case B: No encoder active: close session with barrier, releasing preview surfaces strictly upon onClosed()
+            sessionCtx.closeSessionAndDetachPreviewWithBarrier {
+                coordinator.transitionSessionState(
+                    sessionCtx,
+                    CaptureState.DEGRADED_NO_PREVIEW,
+                    "Flutter preview detached and no active encoder available for background capture"
+                )
+            }
+            coordinator.transitionSessionState(
+                sessionCtx,
+                CaptureState.DEGRADED_NO_PREVIEW,
+                "Flutter preview detached and no active encoder available for background capture"
+            )
+            Log.i(TAG, "Preview detached without active encoder; session closure initiated with onClosed barrier")
+        }
+
+        return true
     }
 
     /**

@@ -400,5 +400,163 @@ void main() {
       expect(token, equals('secret_storage_admin_token_456'));
       expect(installId, equals('installation_uuid_789'));
     });
+
+    // -------------------------------------------------------------------------
+    // Scenario 11: detachPreview retains active capture and encoder while releasing texture
+    // -------------------------------------------------------------------------
+    test('11. detachPreview retains active capture and encoder while releasing texture ID', () async {
+      await notifier.checkPermissions();
+      await notifier.startCapture();
+
+      expect(notifier.state.status, equals(CameraCaptureStatus.capturing));
+      expect(notifier.state.textureId, isNotNull);
+      expect(notifier.state.isCaptureActive, isTrue);
+
+      final detached = await notifier.detachPreview();
+      expect(detached, isTrue);
+      expect(notifier.state.status, equals(CameraCaptureStatus.capturing));
+      expect(notifier.state.textureId, isNull);
+      expect(notifier.state.isPreviewAttached, isFalse);
+      expect(notifier.state.isCaptureActive, isTrue);
+      expect(notifier.state.isEncoderActive, isTrue);
+    });
+
+    // -------------------------------------------------------------------------
+    // Scenario 12: attachPreview restores texture ID and marks isPreviewAttached true
+    // -------------------------------------------------------------------------
+    test('12. attachPreview restores texture ID and marks isPreviewAttached on active capture', () async {
+      await notifier.checkPermissions();
+      await notifier.startCapture();
+      await notifier.detachPreview();
+
+      expect(notifier.state.textureId, isNull);
+      expect(notifier.state.isPreviewAttached, isFalse);
+
+      final result = await notifier.attachPreview();
+      expect(result, isNotNull);
+      expect(notifier.state.textureId, equals(42));
+      expect(notifier.state.isPreviewAttached, isTrue);
+      expect(notifier.state.isCaptureActive, isTrue);
+    });
+
+    // -------------------------------------------------------------------------
+    // Scenario 13: detachPreview transitions to degradedNoPreview when encoder is absent
+    // -------------------------------------------------------------------------
+    test('13. detachPreview transitions to degradedNoPreview when encoder is disabled', () async {
+      await notifier.checkPermissions();
+      captureService.activeEncoder = false;
+      await notifier.startCapture();
+
+      expect(notifier.state.status, equals(CameraCaptureStatus.capturing));
+      expect(notifier.state.isEncoderActive, isFalse);
+
+      await notifier.detachPreview();
+
+      expect(notifier.state.status, equals(CameraCaptureStatus.degradedNoPreview));
+      expect(notifier.state.isDegraded, isTrue);
+      expect(notifier.state.degradedReason, contains('Preview detached without active encoder'));
+      expect(notifier.state.textureId, isNull);
+      expect(notifier.state.isPreviewAttached, isFalse);
+    });
+
+    // -------------------------------------------------------------------------
+    // Scenario 14: syncCaptureState automatically reattaches preview if capture active without preview
+    // -------------------------------------------------------------------------
+    test('14. syncCaptureState automatically reattaches preview if capture active without preview', () async {
+      await notifier.checkPermissions();
+      await notifier.startCapture();
+      await notifier.detachPreview();
+
+      expect(notifier.state.textureId, isNull);
+      expect(notifier.state.isPreviewAttached, isFalse);
+
+      // UI returns to foreground and syncs capture state
+      await notifier.syncCaptureState();
+
+      expect(notifier.state.textureId, equals(42));
+      expect(notifier.state.isPreviewAttached, isTrue);
+      expect(notifier.state.isCaptureActive, isTrue);
+    });
+
+    // -------------------------------------------------------------------------
+    // Scenario 15: isCaptureActive and isPreviewReceivingFrames independently report hardware vs preview
+    // -------------------------------------------------------------------------
+    test('15. isCaptureActive and isPreviewReceivingFrames independently reflect decoupled dimensions', () async {
+      await notifier.checkPermissions();
+      await notifier.startCapture();
+
+      expect(notifier.state.isCaptureActive, isTrue);
+      expect(notifier.state.isPreviewReceivingFrames, isTrue);
+
+      await notifier.detachPreview();
+
+      // Hardware capture is active, but preview is not receiving frames
+      expect(notifier.state.isCaptureActive, isTrue);
+      expect(notifier.state.isPreviewReceivingFrames, isFalse);
+    });
+
+    // -------------------------------------------------------------------------
+    // Scenario 16: detachPreview without encoder closes session and sets isSessionConfigured false
+    // -------------------------------------------------------------------------
+    test('16. detachPreview without encoder closes session and sets isSessionConfigured false', () async {
+      await notifier.checkPermissions();
+      captureService.activeEncoder = false;
+      await notifier.startCapture();
+
+      expect(notifier.state.status, equals(CameraCaptureStatus.capturing));
+
+      await notifier.detachPreview();
+
+      expect(notifier.state.status, equals(CameraCaptureStatus.degradedNoPreview));
+      expect(notifier.state.isDegraded, isTrue);
+      expect(notifier.state.isPreviewAttached, isFalse);
+    });
+
+    // -------------------------------------------------------------------------
+    // Scenario 17: attachPreview restores session configuration and preview attachment
+    // -------------------------------------------------------------------------
+    test('17. attachPreview configures replacement session with preview surface', () async {
+      await notifier.checkPermissions();
+      await notifier.startCapture();
+      await notifier.detachPreview();
+
+      final res = await notifier.attachPreview();
+      expect(res, isNotNull);
+      expect(notifier.state.isPreviewAttached, isTrue);
+      expect(notifier.state.isCameraDeviceOpened, isTrue);
+      expect(notifier.state.isCaptureActive, isTrue);
+    });
+
+    // -------------------------------------------------------------------------
+    // Scenario 18: Camera2 onClosed barrier defers preview surface release
+    // -------------------------------------------------------------------------
+    test('18. detachPreview defers preview surface release to onClosed barrier', () async {
+      await notifier.checkPermissions();
+      await notifier.startCapture();
+
+      expect(notifier.state.isCaptureActive, isTrue);
+      expect(notifier.state.isPreviewAttached, isTrue);
+
+      final detached = await notifier.detachPreview();
+      expect(detached, isTrue);
+      // When detached, UI unbinds texture while native barrier coordinates orderly HAL drain
+      expect(notifier.state.textureId, isNull);
+      expect(notifier.state.isPreviewAttached, isFalse);
+    });
+
+    // -------------------------------------------------------------------------
+    // Scenario 19: Truthful capture status transition on session closure
+    // -------------------------------------------------------------------------
+    test('19. session closure truthfully transitions capture status across HAL lifecycle', () async {
+      await notifier.checkPermissions();
+      await notifier.startCapture();
+
+      notifier.updateCaptureStatus(CameraCaptureStatus.stopping);
+      expect(notifier.state.captureStatus, equals(CameraCaptureStatus.stopping));
+      expect(notifier.state.isCaptureActive, isFalse);
+
+      notifier.updateCaptureStatus(CameraCaptureStatus.idle);
+      expect(notifier.state.captureStatus, equals(CameraCaptureStatus.idle));
+    });
   });
 }

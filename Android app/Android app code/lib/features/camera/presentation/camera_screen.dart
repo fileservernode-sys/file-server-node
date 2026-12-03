@@ -12,6 +12,7 @@ import '../../../core/widgets/app_header.dart';
 import '../../auth/application/auth_state.dart';
 import '../application/camera_state.dart';
 import '../domain/entities/camera_hardware_info.dart';
+import '../domain/entities/camera_resource_protection.dart';
 import 'widgets/camera_preview_standby.dart';
 import 'widgets/camera_status_badge.dart';
 
@@ -35,6 +36,14 @@ class _CameraScreenState extends ConsumerState<CameraScreen>
     // Non-prompting permission and registration check on mount (does not prompt user)
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       await _checkPermissionsSafely();
+      // Synchronize with native PlatformSupervisorService engine state on mount
+      // (covers Activity recreation while Camera captures or Activity-absent stops/thermal pauses).
+      await ref.read(cameraStateProvider.notifier).syncCaptureState();
+      final camState = ref.read(cameraStateProvider);
+      if (camState.isCapturing && !camState.isPreviewAttached) {
+        await ref.read(cameraStateProvider.notifier).attachPreview();
+      }
+      await ref.read(cameraStateProvider.notifier).probeResourceTelemetry();
     });
   }
 
@@ -43,8 +52,9 @@ class _CameraScreenState extends ConsumerState<CameraScreen>
     WidgetsBinding.instance.removeObserver(this);
     try {
       final camState = ref.read(cameraStateProvider);
+      // Detach Flutter preview texture safely without destroying service-owned capture
       if (camState.isCapturing || camState.isOpeningCapture) {
-        ref.read(cameraStateProvider.notifier).stopCapture();
+        ref.read(cameraStateProvider.notifier).detachPreview();
       }
     } catch (_) {}
     super.dispose();
@@ -57,6 +67,7 @@ class _CameraScreenState extends ConsumerState<CameraScreen>
     ref.read(cameraStateProvider.notifier).handleAppLifecycleState(lifecycleState);
     if (lifecycleState == AppLifecycleState.resumed && mounted) {
       _checkPermissionsSafely();
+      ref.read(cameraStateProvider.notifier).probeResourceTelemetry();
     }
   }
 
@@ -89,6 +100,12 @@ class _CameraScreenState extends ConsumerState<CameraScreen>
       ref
           .read(cameraStateProvider.notifier)
           .checkPermissions(currentUserId: auth.session?.user.id);
+      final cam = ref.read(cameraStateProvider);
+      if (cam.cameraId != null && cam.cameraId!.isNotEmpty) {
+        ref
+            .read(cameraStateProvider.notifier)
+            .reconcileStatus(sessionToken: auth.session!.token);
+      }
     } else {
       // Session is unauthenticated or expired — invalidate any Camera operations immediately
       ref.read(cameraStateProvider.notifier).invalidateInFlightRegistrations();
@@ -110,30 +127,12 @@ class _CameraScreenState extends ConsumerState<CameraScreen>
     );
   }
 
-  void _showMicrophoneExplanationDialog(BuildContext context) {
-    AppDialog.show(
-      context: context,
-      title: 'Enable Microphone Audio (Optional)',
-      message:
-          'Microphone audio capture is completely optional. Video streaming functions fully without audio.\n\n'
-          'Would you like to grant audio recording permission to stream sound alongside video?',
-      primaryActionLabel: 'Authorize Audio',
-      onPrimaryAction: () {
-        ref.read(cameraStateProvider.notifier).requestMicrophonePermission();
-      },
-      secondaryActionLabel: 'Keep Audio Off',
-      onSecondaryAction: () {
-        ref.read(cameraStateProvider.notifier).setAudioEnabled(false);
-      },
-    );
-  }
-
   void _showSetupRequiredDialog(BuildContext context) {
     AppDialog.show(
       context: context,
       title: 'Camera Setup Coming Soon',
       message:
-          'Camera streaming requires native video capture encoding and camera foreground service supervision. '
+          'Local camera capture requires native video capture encoding and camera foreground service supervision. '
           'Hardware capture (Phase 21.4), multi-engine supervision (Phase 21.5), and live WebRTC signaling (/ws/camera-signaling in Phase 21.6) '
           'will be activated in subsequent updates.',
       primaryActionLabel: 'Understood',
@@ -249,7 +248,10 @@ class _CameraScreenState extends ConsumerState<CameraScreen>
                         ),
                       ),
                       const SizedBox(width: AppSpacing.sm),
-                      CameraStatusBadge(status: camera.status),
+                      CameraStatusBadge(
+                        connectionStatus: camera.connectionStatus,
+                        status: camera.status,
+                      ),
                     ],
                   ),
                   const SizedBox(height: AppSpacing.xs),
@@ -296,6 +298,78 @@ class _CameraScreenState extends ConsumerState<CameraScreen>
                                 .read(cameraStateProvider.notifier)
                                 .clearSuccessMessage(),
                           ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: AppSpacing.md),
+                  ],
+
+                  if (camera.connectionStatus.isAuthRequired) ...[
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: AppSpacing.md,
+                        vertical: AppSpacing.sm,
+                      ),
+                      decoration: BoxDecoration(
+                        color: Colors.red.withOpacity(0.12),
+                        borderRadius: AppRadius.borderMd,
+                        border: Border.all(color: Colors.red.withOpacity(0.4)),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(Icons.lock_clock_outlined,
+                              color: Colors.red, size: 20),
+                          const SizedBox(width: AppSpacing.sm),
+                          Expanded(
+                            child: Text(
+                              'Camera authentication expired or unauthorized. Please re-authenticate your session to resume backend synchronization.',
+                              style: AppTypography.caption.copyWith(
+                                color: Colors.red.shade900,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: AppSpacing.md),
+                  ],
+
+                  if (camera.connectionStatus.isStale) ...[
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: AppSpacing.md,
+                        vertical: AppSpacing.sm,
+                      ),
+                      decoration: BoxDecoration(
+                        color: Colors.amber.withOpacity(0.12),
+                        borderRadius: AppRadius.borderMd,
+                        border: Border.all(color: Colors.amber.withOpacity(0.4)),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(Icons.warning_amber_rounded,
+                              color: Colors.amber, size: 20),
+                          const SizedBox(width: AppSpacing.sm),
+                          Expanded(
+                            child: Text(
+                              'Backend status may be stale (${camera.connectionStatus.reconciliationError ?? "network retry pending"}). Local capture remains active.',
+                              style: AppTypography.caption.copyWith(
+                                color: Colors.amber.shade900,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                          if (auth.session?.token != null)
+                            IconButton(
+                              icon: const Icon(Icons.refresh, size: 16),
+                              padding: EdgeInsets.zero,
+                              constraints: const BoxConstraints(),
+                              onPressed: () => ref
+                                  .read(cameraStateProvider.notifier)
+                                  .reconcileStatus(
+                                      sessionToken: auth.session!.token),
+                            ),
                         ],
                       ),
                     ),
@@ -499,9 +573,15 @@ class _CameraScreenState extends ConsumerState<CameraScreen>
                               ),
                               const SizedBox(height: 2),
                               Text(
-                                'Streaming preference (Idle)',
+                                camera.isCapturing
+                                    ? (camera.isRestartRequired
+                                        ? 'Pending restart'
+                                        : 'Capture active')
+                                    : 'Capture preference (Idle)',
                                 style: AppTypography.caption.copyWith(
-                                  color: AppColors.textMuted,
+                                  color: camera.isRestartRequired
+                                      ? Colors.amber.shade800
+                                      : AppColors.textMuted,
                                   fontSize: 10.0,
                                 ),
                               ),
@@ -518,7 +598,7 @@ class _CameraScreenState extends ConsumerState<CameraScreen>
                               const Icon(Icons.people_outline,
                                   size: 20, color: AppColors.textSecondary),
                               const SizedBox(height: AppSpacing.xs),
-                              const Text('Active Stream Viewers',
+                              const Text('Active Viewers',
                                   style: AppTypography.caption),
                               const SizedBox(height: AppSpacing.xxs),
                               Text(
@@ -530,7 +610,7 @@ class _CameraScreenState extends ConsumerState<CameraScreen>
                               ),
                               const SizedBox(height: 2),
                               Text(
-                                'Requires live session',
+                                camera.connectionStatus.displaySessionStatus,
                                 style: AppTypography.caption.copyWith(
                                   color: AppColors.textMuted,
                                   fontSize: 10.0,
@@ -542,14 +622,382 @@ class _CameraScreenState extends ConsumerState<CameraScreen>
                       ),
                     ],
                   ),
+                  const SizedBox(height: AppSpacing.md),
+
+                  Row(
+                    children: [
+                      Expanded(
+                        child: AppCard(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Icon(Icons.videocam_outlined,
+                                  size: 20, color: AppColors.textSecondary),
+                              const SizedBox(height: AppSpacing.xs),
+                              const Text('Camera2 Pipeline',
+                                  style: AppTypography.caption),
+                              const SizedBox(height: AppSpacing.xxs),
+                              Text(
+                                camera.connectionStatus.localCaptureLabel,
+                                style: AppTypography.body
+                                    .copyWith(fontWeight: FontWeight.w600),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                camera.isCapturing
+                                    ? 'Hardware preview active'
+                                    : 'Hardware engine idle',
+                                style: AppTypography.caption.copyWith(
+                                  color: AppColors.textMuted,
+                                  fontSize: 10.0,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: AppSpacing.md),
+                      Expanded(
+                        child: AppCard(
+                          onTap: auth.session?.token != null
+                              ? () => ref
+                                  .read(cameraStateProvider.notifier)
+                                  .reconcileStatus(
+                                      sessionToken: auth.session!.token)
+                              : null,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                mainAxisAlignment:
+                                    MainAxisAlignment.spaceBetween,
+                                children: [
+                                  const Icon(Icons.cloud_sync_outlined,
+                                      size: 20, color: AppColors.textSecondary),
+                                  if (camera.connectionStatus.isReconciling)
+                                    const SizedBox(
+                                      width: 14,
+                                      height: 14,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                        valueColor:
+                                            AlwaysStoppedAnimation<Color>(
+                                                AppColors.primary),
+                                      ),
+                                    )
+                                  else
+                                    const Icon(Icons.refresh,
+                                        size: 16, color: AppColors.primary),
+                                ],
+                              ),
+                              const SizedBox(height: AppSpacing.xs),
+                              const Text('Backend Status',
+                                  style: AppTypography.caption),
+                              const SizedBox(height: AppSpacing.xxs),
+                              Text(
+                                camera.connectionStatus.backendStatusLabel,
+                                style: AppTypography.body
+                                    .copyWith(fontWeight: FontWeight.w600),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                camera.connectionStatus.backendStatus ==
+                                        BackendCameraStatus.notFound
+                                    ? 'Status resource unavailable (404) • Tap to retry'
+                                    : (camera.connectionStatus.isAuthRequired
+                                        ? 'Auth expired • Sign in required'
+                                        : (camera.connectionStatus.isBackgroundSyncNotGuaranteed
+                                            ? 'Capture active • Background status sync not guaranteed'
+                                            : (camera.connectionStatus.isRecoveryScheduled
+                                                ? 'Retry scheduled (${camera.connectionStatus.displayNextRetryCountdown ?? "pending"}) • Tap to sync'
+                                                : (camera.connectionStatus.isReconnecting
+                                                    ? 'Reconnecting with backend...'
+                                                    : (camera.connectionStatus.isStale
+                                                        ? 'Stale • Tap to refresh'
+                                                        : (camera.connectionStatus
+                                                                    .lastReconciledAt !=
+                                                                null
+                                                            ? 'Synced ${camera.connectionStatus.lastReconciledAt!.hour.toString().padLeft(2, '0')}:${camera.connectionStatus.lastReconciledAt!.minute.toString().padLeft(2, '0')}'
+                                                            : 'Tap to sync')))))),
+                                style: AppTypography.caption.copyWith(
+                                  color: camera.connectionStatus.isAuthRequired
+                                      ? AppColors.statusError
+                                      : (camera.connectionStatus.isBackgroundSyncNotGuaranteed
+                                          ? AppColors.primary
+                                          : (camera.connectionStatus.isStale ||
+                                                  camera.connectionStatus
+                                                          .backendStatus ==
+                                                      BackendCameraStatus.notFound ||
+                                                  camera.connectionStatus.isRecoveryScheduled
+                                              ? AppColors.statusConnecting
+                                              : AppColors.textMuted)),
+                                  fontSize: 10.0,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: AppSpacing.md),
+
+                  // Media Transport Certification Notice (Phase 21.6.1.1 Gate)
+                  AppCard(
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.center,
+                      children: [
+                        const Icon(Icons.shield_outlined,
+                            size: 20, color: AppColors.textSecondary),
+                        const SizedBox(width: AppSpacing.sm),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Text('Remote Media Transport Gate',
+                                  style: AppTypography.caption),
+                              const SizedBox(height: 2),
+                              Text(
+                                camera.connectionStatus.mediaTransportLabel,
+                                style: AppTypography.bodySmall.copyWith(
+                                  fontWeight: FontWeight.w600,
+                                  color: AppColors.textSecondary,
+                                ),
+                              ),
+                              const SizedBox(height: 1),
+                              Text(
+                                'WebRTC media transport is not certified. Remote live viewing remains gated until Phase 22.',
+                                style: AppTypography.caption.copyWith(
+                                  color: AppColors.textMuted,
+                                  fontSize: 10.0,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: AppSpacing.md),
+
+                  // Thermal & Memory Resource Protection Status (Phase 21.7.2)
+                  _buildResourceProtectionCard(camera),
                   const SizedBox(height: AppSpacing.xl),
 
                   // -----------------------------------------------------------
-                  // 6. Camera Configuration & Presets (Phase 21.3 / 21.3.1 Extended)
+                  // 6. Camera Configuration & Presets (Phase 21.6.3 Extended)
                   // -----------------------------------------------------------
-                  const Text('Capture Configuration',
-                      style: AppTypography.sectionTitle),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      const Text('Capture Configuration',
+                          style: AppTypography.sectionTitle),
+                      TextButton.icon(
+                        style: TextButton.styleFrom(
+                          foregroundColor: AppColors.textSecondary,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: AppSpacing.xs,
+                            vertical: 0,
+                          ),
+                          visualDensity: VisualDensity.compact,
+                        ),
+                        icon: const Icon(Icons.restore_outlined, size: 15),
+                        label: const Text(
+                          'Restore Defaults',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                        onPressed: () => ref
+                            .read(cameraStateProvider.notifier)
+                            .restoreDefaultSettings(),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: AppSpacing.xxs),
+                  Text(
+                    camera.activeConfigurationSummary,
+                    style: AppTypography.caption.copyWith(
+                      color: AppColors.textSecondary,
+                    ),
+                  ),
                   const SizedBox(height: AppSpacing.sm),
+
+                  if (camera.isRestartRequired) ...[
+                    Container(
+                      padding: const EdgeInsets.all(AppSpacing.md),
+                      decoration: BoxDecoration(
+                        color: Colors.amber.withOpacity(0.12),
+                        borderRadius: AppRadius.borderMd,
+                        border:
+                            Border.all(color: Colors.amber.withOpacity(0.4)),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              const Icon(
+                                Icons.published_with_changes_outlined,
+                                color: Colors.amber,
+                                size: 20,
+                              ),
+                              const SizedBox(width: AppSpacing.sm),
+                              Expanded(
+                                child: Text(
+                                  'Restart Required',
+                                  style: AppTypography.bodySmall.copyWith(
+                                    fontWeight: FontWeight.w700,
+                                    color: Colors.amber.shade900,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: AppSpacing.xs),
+                          Text(
+                            'Active capture is currently running with previous settings. Tap below to safely reconfigure and restart capture.',
+                            style: AppTypography.caption.copyWith(
+                              color: Colors.amber.shade900,
+                            ),
+                          ),
+                          const SizedBox(height: AppSpacing.sm),
+                          SizedBox(
+                            width: double.infinity,
+                            child: ElevatedButton.icon(
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: Colors.amber.shade800,
+                                foregroundColor: Colors.white,
+                                elevation: 0,
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: AppRadius.borderMd,
+                                ),
+                              ),
+                              icon: camera.configurationStatus ==
+                                      CameraConfigurationActionStatus.applying
+                                  ? const SizedBox(
+                                      width: 14,
+                                      height: 14,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                        color: Colors.white,
+                                      ),
+                                    )
+                                  : const Icon(Icons.restart_alt_outlined,
+                                      size: 18),
+                              label: Text(
+                                camera.configurationStatus ==
+                                        CameraConfigurationActionStatus.applying
+                                    ? 'Reconfiguring Capture...'
+                                    : 'Apply & Restart Capture',
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w600,
+                                  fontSize: 13,
+                                ),
+                              ),
+                              onPressed: camera.configurationStatus ==
+                                      CameraConfigurationActionStatus.applying
+                                  ? null
+                                  : () => ref
+                                      .read(cameraStateProvider.notifier)
+                                      .applyConfigurationAndRestartCapture(),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: AppSpacing.md),
+                  ],
+
+                  if (camera.configurationMessage != null &&
+                      !camera.isRestartRequired) ...[
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: AppSpacing.md,
+                        vertical: AppSpacing.sm,
+                      ),
+                      decoration: BoxDecoration(
+                        color: camera.configurationStatus ==
+                                CameraConfigurationActionStatus.applied
+                            ? Colors.green.withOpacity(0.10)
+                            : (camera.configurationStatus ==
+                                        CameraConfigurationActionStatus
+                                            .unavailable ||
+                                    camera.configurationStatus ==
+                                        CameraConfigurationActionStatus.failed
+                                ? Colors.red.withOpacity(0.10)
+                                : AppColors.surfaceSubtle),
+                        borderRadius: AppRadius.borderMd,
+                        border: Border.all(
+                          color: camera.configurationStatus ==
+                                  CameraConfigurationActionStatus.applied
+                              ? Colors.green.withOpacity(0.3)
+                              : (camera.configurationStatus ==
+                                          CameraConfigurationActionStatus
+                                              .unavailable ||
+                                      camera.configurationStatus ==
+                                          CameraConfigurationActionStatus.failed
+                                  ? Colors.red.withOpacity(0.3)
+                                  : AppColors.borderSubtle),
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            camera.configurationStatus ==
+                                    CameraConfigurationActionStatus.applied
+                                ? Icons.check_circle_outline
+                                : (camera.configurationStatus ==
+                                            CameraConfigurationActionStatus
+                                                .unavailable ||
+                                        camera.configurationStatus ==
+                                            CameraConfigurationActionStatus
+                                                .failed
+                                    ? Icons.error_outline
+                                    : Icons.info_outline),
+                            color: camera.configurationStatus ==
+                                    CameraConfigurationActionStatus.applied
+                                ? Colors.green.shade800
+                                : (camera.configurationStatus ==
+                                            CameraConfigurationActionStatus
+                                                .unavailable ||
+                                        camera.configurationStatus ==
+                                            CameraConfigurationActionStatus
+                                                .failed
+                                    ? Colors.red.shade800
+                                    : AppColors.textSecondary),
+                            size: 18,
+                          ),
+                          const SizedBox(width: AppSpacing.sm),
+                          Expanded(
+                            child: Text(
+                              camera.configurationMessage!,
+                              style: AppTypography.caption.copyWith(
+                                color: camera.configurationStatus ==
+                                        CameraConfigurationActionStatus.applied
+                                    ? Colors.green.shade900
+                                    : (camera.configurationStatus ==
+                                                CameraConfigurationActionStatus
+                                                    .unavailable ||
+                                            camera.configurationStatus ==
+                                                CameraConfigurationActionStatus
+                                                    .failed
+                                        ? Colors.red.shade900
+                                        : AppColors.textPrimary),
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: AppSpacing.md),
+                  ],
 
                   AppCard(
                     padding: const EdgeInsets.all(AppSpacing.lg),
@@ -626,7 +1074,7 @@ class _CameraScreenState extends ConsumerState<CameraScreen>
                             style: AppTypography.cardTitle),
                         const SizedBox(height: AppSpacing.xxs),
                         const Text(
-                          'Select streaming preset preference. Unsupported selections for the active sensor are disabled.',
+                          'Select capture preset preference. Unsupported selections for the active sensor are disabled.',
                           style: AppTypography.caption,
                         ),
                         const SizedBox(height: AppSpacing.sm),
@@ -760,62 +1208,77 @@ class _CameraScreenState extends ConsumerState<CameraScreen>
                         ),
                         const SizedBox(height: AppSpacing.md),
 
-                        // Combination Support Indicator (Phase 21.3.1)
+                        // Capture Authorization & Combination Support Indicator (Phase 21.6.3.2)
                         Container(
                           padding: const EdgeInsets.symmetric(
                               horizontal: AppSpacing.md,
                               vertical: AppSpacing.sm),
                           decoration: BoxDecoration(
-                            color: camera.combinationSupportStatus ==
-                                    CombinationSupportStatus.halVerified
+                            color: camera.captureAuthorizationStatus ==
+                                    CaptureAuthorizationStatus.halVerified
                                 ? Colors.green.withOpacity(0.08)
-                                : (camera.combinationSupportStatus ==
-                                        CombinationSupportStatus.unsupported
-                                    ? Colors.red.withOpacity(0.08)
-                                    : AppColors.surfaceSubtle),
+                                : (camera.captureAuthorizationStatus ==
+                                        CaptureAuthorizationStatus.supportedUnverified
+                                    ? Colors.amber.withOpacity(0.08)
+                                    : (camera.captureAuthorizationStatus ==
+                                            CaptureAuthorizationStatus.unsupported
+                                        ? Colors.red.withOpacity(0.08)
+                                        : AppColors.surfaceSubtle)),
                             borderRadius: AppRadius.borderMd,
                             border: Border.all(
-                              color: camera.combinationSupportStatus ==
-                                      CombinationSupportStatus.halVerified
+                              color: camera.captureAuthorizationStatus ==
+                                      CaptureAuthorizationStatus.halVerified
                                   ? Colors.green.withOpacity(0.3)
-                                  : (camera.combinationSupportStatus ==
-                                          CombinationSupportStatus.unsupported
-                                      ? Colors.red.withOpacity(0.3)
-                                      : AppColors.borderSubtle),
+                                  : (camera.captureAuthorizationStatus ==
+                                          CaptureAuthorizationStatus.supportedUnverified
+                                      ? Colors.amber.withOpacity(0.3)
+                                      : (camera.captureAuthorizationStatus ==
+                                              CaptureAuthorizationStatus.unsupported
+                                          ? Colors.red.withOpacity(0.3)
+                                          : AppColors.borderSubtle)),
                             ),
                           ),
                           child: Row(
                             children: [
                               Icon(
-                                camera.combinationSupportStatus ==
-                                        CombinationSupportStatus.halVerified
+                                camera.captureAuthorizationStatus ==
+                                        CaptureAuthorizationStatus.halVerified
                                     ? Icons.verified_outlined
-                                    : (camera.combinationSupportStatus ==
-                                            CombinationSupportStatus.unsupported
-                                        ? Icons.error_outline
-                                        : Icons.info_outline),
+                                    : (camera.captureAuthorizationStatus ==
+                                            CaptureAuthorizationStatus.supportedUnverified
+                                        ? Icons.warning_amber_rounded
+                                        : (camera.captureAuthorizationStatus ==
+                                                CaptureAuthorizationStatus.unsupported
+                                            ? Icons.error_outline
+                                            : Icons.info_outline)),
                                 size: 16,
-                                color: camera.combinationSupportStatus ==
-                                        CombinationSupportStatus.halVerified
+                                color: camera.captureAuthorizationStatus ==
+                                        CaptureAuthorizationStatus.halVerified
                                     ? Colors.green.shade700
-                                    : (camera.combinationSupportStatus ==
-                                            CombinationSupportStatus.unsupported
-                                        ? Colors.red.shade700
-                                        : AppColors.textSecondary),
+                                    : (camera.captureAuthorizationStatus ==
+                                            CaptureAuthorizationStatus.supportedUnverified
+                                        ? Colors.amber.shade800
+                                        : (camera.captureAuthorizationStatus ==
+                                                CaptureAuthorizationStatus.unsupported
+                                            ? Colors.red.shade700
+                                            : AppColors.textSecondary)),
                               ),
                               const SizedBox(width: AppSpacing.xs),
                               Expanded(
                                 child: Text(
-                                  'Combination: ${camera.combinationSupportLabel}',
+                                  'Status: ${camera.captureAuthorizationLabel}',
                                   style: AppTypography.caption.copyWith(
                                     fontWeight: FontWeight.w600,
-                                    color: camera.combinationSupportStatus ==
-                                            CombinationSupportStatus.halVerified
+                                    color: camera.captureAuthorizationStatus ==
+                                            CaptureAuthorizationStatus.halVerified
                                         ? Colors.green.shade800
-                                        : (camera.combinationSupportStatus ==
-                                                CombinationSupportStatus.unsupported
-                                            ? Colors.red.shade800
-                                            : AppColors.textSecondary),
+                                        : (camera.captureAuthorizationStatus ==
+                                                CaptureAuthorizationStatus.supportedUnverified
+                                            ? Colors.amber.shade900
+                                            : (camera.captureAuthorizationStatus ==
+                                                    CaptureAuthorizationStatus.unsupported
+                                                ? Colors.red.shade800
+                                                : AppColors.textSecondary)),
                                   ),
                                 ),
                               ),
@@ -824,82 +1287,66 @@ class _CameraScreenState extends ConsumerState<CameraScreen>
                         ),
                         const Divider(height: AppSpacing.xl),
 
-                        // Audio Toggle (Optional Microphone Permission)
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Row(
-                                    children: [
-                                      const Text('Microphone Audio',
-                                          style: AppTypography.cardTitle),
-                                      const SizedBox(width: AppSpacing.xs),
-                                      Container(
-                                        padding: const EdgeInsets.symmetric(
-                                            horizontal: 6, vertical: 2),
-                                        decoration: BoxDecoration(
-                                          color: AppColors.surfaceSubtle,
-                                          borderRadius: AppRadius.borderSm,
-                                        ),
-                                        child: Text(
-                                          'OPTIONAL',
-                                          style: TextStyle(
-                                            fontSize: 9.0,
-                                            fontWeight: FontWeight.w700,
-                                            color: AppColors.textSecondary,
+                        // Audio Pipeline Status Notice (Non-operational placeholder until Phase 22)
+                        Container(
+                          padding: const EdgeInsets.all(AppSpacing.md),
+                          decoration: BoxDecoration(
+                            color: AppColors.surfaceSubtle,
+                            borderRadius: AppRadius.borderMd,
+                            border: Border.all(
+                              color: AppColors.borderSubtle.withOpacity(0.6),
+                            ),
+                          ),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Icon(
+                                Icons.mic_off_outlined,
+                                size: 20,
+                                color: AppColors.textSecondary,
+                              ),
+                              const SizedBox(width: AppSpacing.sm),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Row(
+                                      children: [
+                                        const Text('Microphone Audio',
+                                            style: AppTypography.cardTitle),
+                                        const SizedBox(width: AppSpacing.xs),
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(
+                                              horizontal: 6, vertical: 2),
+                                          decoration: BoxDecoration(
+                                            color: AppColors.borderSubtle
+                                                .withOpacity(0.5),
+                                            borderRadius: AppRadius.borderSm,
+                                          ),
+                                          child: Text(
+                                            'NOT CERTIFIED',
+                                            style: TextStyle(
+                                              fontSize: 9.0,
+                                              fontWeight: FontWeight.w700,
+                                              color: AppColors.textSecondary,
+                                            ),
                                           ),
                                         ),
+                                      ],
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      'Audio capture pipeline is not implemented in local Camera2 capture. '
+                                      'Local capture operates video-only (deferred to Phase 22 media transport).',
+                                      style: AppTypography.caption.copyWith(
+                                        color: AppColors.textSecondary,
                                       ),
-                                    ],
-                                  ),
-                                  const SizedBox(height: 2),
-                                  Text(
-                                    camera.hasMicrophonePermission
-                                        ? 'Microphone permission granted. Audio capture enabled.'
-                                        : (camera.isMicrophonePermissionPermanentlyDenied
-                                            ? 'Microphone permission permanently denied in Android Settings.'
-                                            : 'Microphone audio is optional. Audio remains off until authorized.'),
-                                    style: AppTypography.caption,
-                                  ),
-                                ],
+                                    ),
+                                  ],
+                                ),
                               ),
-                            ),
-                            Switch.adaptive(
-                              value: camera.audioEnabled,
-                              activeColor: AppColors.primary,
-                              onChanged: (val) {
-                                if (val) {
-                                  if (camera.hasMicrophonePermission) {
-                                    ref
-                                        .read(cameraStateProvider.notifier)
-                                        .setAudioEnabled(true);
-                                  } else if (camera
-                                      .isMicrophonePermissionPermanentlyDenied) {
-                                    AppDialog.show(
-                                      context: context,
-                                      title: 'Microphone Permission Blocked',
-                                      message:
-                                          'Microphone permission is permanently denied. You can enable it in Android Settings, or continue streaming video without audio.',
-                                      primaryActionLabel: 'Open Settings',
-                                      onPrimaryAction: () => ref
-                                          .read(cameraStateProvider.notifier)
-                                          .openAppSettings(),
-                                      secondaryActionLabel: 'Cancel',
-                                    );
-                                  } else {
-                                    _showMicrophoneExplanationDialog(context);
-                                  }
-                                } else {
-                                  ref
-                                      .read(cameraStateProvider.notifier)
-                                      .setAudioEnabled(false);
-                                }
-                              },
-                            ),
-                          ],
+                            ],
+                          ),
                         ),
                         const Divider(height: AppSpacing.xl),
 
@@ -913,7 +1360,8 @@ class _CameraScreenState extends ConsumerState<CameraScreen>
                                 onPressed: () {
                                   ref
                                       .read(cameraStateProvider.notifier)
-                                      .saveLocalConfiguration();
+                                      .saveLocalConfiguration(
+                                          userId: auth.session?.user.id);
                                 },
                               ),
                             ),
@@ -1078,7 +1526,7 @@ class _CameraScreenState extends ConsumerState<CameraScreen>
               const SizedBox(height: AppSpacing.xs),
               Text(
                 'Camera hardware access has been permanently blocked by Android settings. '
-                'Open App Settings to grant camera permission for hardware discovery and streaming.',
+                'Open App Settings to grant camera permission for hardware discovery and local video capture.',
                 style: AppTypography.caption.copyWith(
                   color: Colors.amber.shade900,
                 ),
@@ -1260,6 +1708,87 @@ class _CameraScreenState extends ConsumerState<CameraScreen>
             ),
           ),
         ),
+      ),
+    );
+  }
+
+  Widget _buildResourceProtectionCard(CameraState camera) {
+    final status = camera.resourceProtectionStatus;
+    late final Color statusColor;
+    late final IconData statusIcon;
+
+    switch (status) {
+      case ResourceProtectionStatus.normal:
+        statusColor = Colors.green.shade700;
+        statusIcon = Icons.verified_user_outlined;
+        break;
+      case ResourceProtectionStatus.thermalWarning:
+      case ResourceProtectionStatus.memoryWarning:
+        statusColor = Colors.amber.shade800;
+        statusIcon = Icons.thermostat_outlined;
+        break;
+      case ResourceProtectionStatus.thermalCritical:
+        statusColor = AppColors.statusError;
+        statusIcon = Icons.warning_amber_rounded;
+        break;
+      case ResourceProtectionStatus.protectionActive:
+        statusColor = AppColors.primary;
+        statusIcon = Icons.speed_outlined;
+        break;
+      case ResourceProtectionStatus.telemetryUnavailable:
+        statusColor = AppColors.textSecondary;
+        statusIcon = Icons.sensors_off_outlined;
+        break;
+    }
+
+    final defaultDetail = switch (status) {
+      ResourceProtectionStatus.normal =>
+        'Thermal & memory telemetry within normal bounds.',
+      ResourceProtectionStatus.thermalWarning =>
+        'Device thermal warning active. Monitoring Camera quality bounds.',
+      ResourceProtectionStatus.thermalCritical =>
+        'Thermal critical condition. Camera capture requires cooling.',
+      ResourceProtectionStatus.memoryWarning =>
+        camera.isProcessHeapHigh
+            ? 'Process memory pressure warning detected.'
+            : 'System low-memory warning reported by Android OS.',
+      ResourceProtectionStatus.protectionActive =>
+        'Protected local capture at ${camera.effectiveCaptureResolution.name} @ ${camera.effectiveCaptureFps} FPS (User preference preserved).',
+      ResourceProtectionStatus.telemetryUnavailable =>
+        'Thermal/memory telemetry unavailable on this OS or environment.',
+    };
+
+    return AppCard(
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          Icon(statusIcon, size: 20, color: statusColor),
+          const SizedBox(width: AppSpacing.sm),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('Resource Protection', style: AppTypography.caption),
+                const SizedBox(height: 2),
+                Text(
+                  status.displayLabel,
+                  style: AppTypography.bodySmall.copyWith(
+                    fontWeight: FontWeight.w600,
+                    color: statusColor,
+                  ),
+                ),
+                const SizedBox(height: 1),
+                Text(
+                  camera.resourceProtectionMessage ?? defaultDetail,
+                  style: AppTypography.caption.copyWith(
+                    color: AppColors.textMuted,
+                    fontSize: 10.0,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }
