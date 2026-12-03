@@ -27,6 +27,37 @@ function maskEmailAddress(email?: string | null): string {
   return trimmed[0] + '***' + trimmed.slice(atIndex - 1);
 }
 
+/**
+ * Masks sensitive hardware installation identifiers or database CUIDs into non-secret UI references.
+ */
+export function maskSafeIdentifier(value?: string | null): string | null {
+  const trimmed = typeof value === 'string' ? value.trim() : '';
+  if (!trimmed) return null;
+  if (trimmed.length <= 10) {
+    return trimmed.slice(0, 2) + '***';
+  }
+  return `${trimmed.slice(0, 4)}...${trimmed.slice(-4)}`;
+}
+
+export type DeviceCameraEligibilityStatus =
+  | 'ELIGIBLE'
+  | 'REVOKED'
+  | 'MISSING_CAMERA_CREDENTIAL'
+  | 'CREDENTIAL_EXPIRED'
+  | 'UNSUPPORTED_PLATFORM'
+  | 'UNVERIFIED_INSTALLATION'
+  | 'OWNERSHIP_CONFLICT';
+
+export interface DeviceCameraEligibilityResult {
+  isEligibleForCamera: boolean;
+  eligibilityStatus: DeviceCameraEligibilityStatus;
+  eligibilityReason: string;
+  hasCredential: boolean;
+  isCredentialRevoked: boolean;
+  isCredentialExpired: boolean;
+  claimStatus: string | null;
+}
+
 export interface RegisterCameraDeviceInput {
   userId: string;
   installationId: string;
@@ -532,6 +563,123 @@ export class CameraDeviceIdentityService {
   }
 
   /**
+   * Evaluates authoritative backend eligibility for associating an owned physical Device
+   * with a ZdexCloud Camera instance.
+   *
+   * Storage-only or legacy devices lacking an active non-revoked credential or installation
+   * identity are explicitly distinguished and are never assumed Camera-ready.
+   */
+  public static evaluateDeviceCameraEligibility(params: {
+    userId: string;
+    device: {
+      userId?: string;
+      platform?: string | null;
+      installationId?: string | null;
+      credential?: {
+        revokedAt?: Date | string | null;
+        expiresAt?: Date | string | null;
+      } | null;
+    };
+    claim?: {
+      userId?: string;
+      status?: string | null;
+    } | null;
+    now?: Date;
+  }): DeviceCameraEligibilityResult {
+    const nowMs = (params.now ?? new Date()).getTime();
+    const { userId, device, claim } = params;
+    const cred = device.credential || null;
+    const claimStatus = claim?.status ? String(claim.status).toUpperCase() : null;
+    const isCredentialRevoked = Boolean(cred?.revokedAt) || claimStatus === 'REVOKED';
+    const expiresAtMs = cred?.expiresAt ? new Date(cred.expiresAt).getTime() : null;
+    const isCredentialExpired = Boolean(expiresAtMs !== null && Number.isFinite(expiresAtMs) && expiresAtMs <= nowMs);
+    const hasCredential = Boolean(cred);
+
+    if ((device.userId && device.userId !== userId) || (claim?.userId && claim.userId !== userId)) {
+      return {
+        isEligibleForCamera: false,
+        eligibilityStatus: 'OWNERSHIP_CONFLICT',
+        eligibilityReason: 'Device ownership or installation claim belongs to another account.',
+        hasCredential,
+        isCredentialRevoked,
+        isCredentialExpired,
+        claimStatus
+      };
+    }
+
+    if (isCredentialRevoked) {
+      return {
+        isEligibleForCamera: false,
+        eligibilityStatus: 'REVOKED',
+        eligibilityReason: 'Device credential or installation claim has been revoked. Explicit re-enrollment is required before Camera association.',
+        hasCredential,
+        isCredentialRevoked: true,
+        isCredentialExpired,
+        claimStatus
+      };
+    }
+
+    const platform = typeof device.platform === 'string' ? device.platform.trim().toLowerCase() : '';
+    if (platform && platform.indexOf('android') === -1) {
+      return {
+        isEligibleForCamera: false,
+        eligibilityStatus: 'UNSUPPORTED_PLATFORM',
+        eligibilityReason: 'Only enrolled Android host devices can run ZdexCloud Camera capture.',
+        hasCredential,
+        isCredentialRevoked: false,
+        isCredentialExpired,
+        claimStatus
+      };
+    }
+
+    if (!cred) {
+      return {
+        isEligibleForCamera: false,
+        eligibilityStatus: 'MISSING_CAMERA_CREDENTIAL',
+        eligibilityReason: 'Device does not hold an active device authentication credential (for example, a legacy Storage-only entry). Enroll or pair from the ZdexCloud Android app first.',
+        hasCredential: false,
+        isCredentialRevoked: false,
+        isCredentialExpired: false,
+        claimStatus
+      };
+    }
+
+    if (isCredentialExpired) {
+      return {
+        isEligibleForCamera: false,
+        eligibilityStatus: 'CREDENTIAL_EXPIRED',
+        eligibilityReason: 'Device authentication credential has expired. Re-register or refresh credentials from the Android host.',
+        hasCredential: true,
+        isCredentialRevoked: false,
+        isCredentialExpired: true,
+        claimStatus
+      };
+    }
+
+    if (!device.installationId || !String(device.installationId).trim()) {
+      return {
+        isEligibleForCamera: false,
+        eligibilityStatus: 'UNVERIFIED_INSTALLATION',
+        eligibilityReason: 'Legacy device record lacks a verified installation identity. Pair from the ZdexCloud Android app before associating a camera.',
+        hasCredential: true,
+        isCredentialRevoked: false,
+        isCredentialExpired: false,
+        claimStatus
+      };
+    }
+
+    return {
+      isEligibleForCamera: true,
+      eligibilityStatus: 'ELIGIBLE',
+      eligibilityReason: 'Active non-revoked Android host credential verified for Camera association.',
+      hasCredential: true,
+      isCredentialRevoked: false,
+      isCredentialExpired: false,
+      claimStatus
+    };
+  }
+
+  /**
    * Associates a CameraInstance with a verified physical Device belonging to the same user.
    * Verifies account ownership, device eligibility, and non-revocation status.
    */
@@ -592,12 +740,47 @@ export class CameraDeviceIdentityService {
       throw new ForbiddenError('You do not have permission to associate cameras with this device');
     }
 
-    // 4. Check device revocation status
-    if (targetDevice.credential?.revokedAt) {
-      throw new ForbiddenError(
-        'Cannot associate camera with a revoked device node. Re-authentication required.',
-        'DEVICE_REVOKED'
-      );
+    // 4. Enforce authoritative Camera eligibility rules (non-revoked, active credential, verified installation)
+    let claim: { userId: string; status: string } | null = null;
+    if (targetDevice.installationId && typeof (prisma as any)?.deviceInstallationClaim?.findUnique === 'function') {
+      claim = await prisma.deviceInstallationClaim.findUnique({
+        where: { installationId: targetDevice.installationId },
+        select: { userId: true, status: true }
+      });
+    }
+
+    const eligibility = this.evaluateDeviceCameraEligibility({
+      userId: input.userId,
+      device: targetDevice,
+      claim
+    });
+
+    if (!eligibility.isEligibleForCamera) {
+      await CameraService.recordAuditEvent({
+        cameraInstanceId: camera.id,
+        userId: input.userId,
+        eventType: CameraAuditEventType.VIEWING_ACCESS_DENIED,
+        action: 'CAMERA_DEVICE_ASSOCIATION_DENIED',
+        result: 'DENIED',
+        ipAddress: input.context?.ip,
+        userAgent: input.context?.userAgent,
+        metadata: {
+          targetDeviceId: targetDevice.id,
+          eligibilityStatus: eligibility.eligibilityStatus,
+          reason: eligibility.eligibilityStatus.toLowerCase()
+        }
+      });
+
+      const errorCode =
+        eligibility.eligibilityStatus === 'REVOKED'
+          ? 'DEVICE_REVOKED'
+          : eligibility.eligibilityStatus === 'CREDENTIAL_EXPIRED'
+            ? 'CREDENTIAL_EXPIRED'
+            : eligibility.eligibilityStatus === 'OWNERSHIP_CONFLICT'
+              ? 'DEVICE_ALREADY_REGISTERED_OTHER_ACCOUNT'
+              : 'CAMERA_DEVICE_NOT_ELIGIBLE';
+
+      throw new ForbiddenError(eligibility.eligibilityReason, errorCode);
     }
 
     // 5. Update CameraInstance with deviceId

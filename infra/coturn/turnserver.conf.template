@@ -1,0 +1,54 @@
+# ==============================================================================
+# ZdexCloud Camera — Hardened Coturn Deployment Template (Phase 22.3)
+# Rendered at runtime by infra/coturn/entrypoint.sh into a 0600 file.
+# NEVER commit rendered files containing real secrets or production IP addresses.
+# ==============================================================================
+
+# --- Network Listeners ---
+listening-port=__TURN_UDP_PORT__
+listening-ip=__COTURN_LISTENING_IP__
+external-ip=__COTURN_EXTERNAL_IP__
+__COTURN_RELAY_IP_LINE__
+
+# --- TLS / DTLS Listener (TURNS) ---
+__COTURN_TLS_BLOCK__
+
+# --- Server Identity & Ephemeral REST Authentication (RFC 5766 HMAC-SHA1) ---
+# Anonymous and static user= accounts are strictly disabled.
+realm=__TURN_REALM__
+server-name=__TURN_SERVER_NAME__
+use-auth-secret
+static-auth-secret=__TURN_SHARED_SECRET__
+stale-nonce=600
+fingerprint
+
+# --- Bounded Media Relay Port Range ---
+min-port=__TURN_RELAY_MIN_PORT__
+max-port=__TURN_RELAY_MAX_PORT__
+
+# --- Abuse & SSRF Hardening ---
+# Disable administrative CLI (telnet port 5766); web-admin remains omitted/disabled.
+no-cli
+no-multicast-peers
+no-loopback-peers
+
+# Block relaying to loopback, private RFC1918, CGNAT, link-local, metadata, and IPv6 internal ranges
+denied-peer-ip=0.0.0.0-0.255.255.255
+denied-peer-ip=10.0.0.0-10.255.255.255
+denied-peer-ip=100.64.0.0-100.127.255.255
+denied-peer-ip=127.0.0.0-127.255.255.255
+denied-peer-ip=169.254.0.0-169.254.255.255
+denied-peer-ip=172.16.0.0-172.31.255.255
+denied-peer-ip=192.168.0.0-192.168.255.255
+denied-peer-ip=fc00::-fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff
+denied-peer-ip=fe80::-febf:ffff:ffff:ffff:ffff:ffff:ffff:ffff
+denied-peer-ip=::1-::1
+
+# Per-user and total allocation ceilings
+user-quota=__TURN_USER_QUOTA__
+total-quota=__TURN_TOTAL_QUOTA__
+
+# Minimal privacy-safe logging (stdout; no packet-level/verbose credential debug)
+log-file=stdout
+simple-log
+new-log-timestamp

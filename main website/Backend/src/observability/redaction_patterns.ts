@@ -31,7 +31,8 @@ export const WEBRTC_AND_CAMERA_KEY_PATTERNS: readonly RegExp[] = [
   /connectiontoken/i,
   /sessiontokenhash/i,
   /credentialhash/i,
-  /devicecredential/i
+  /devicecredential/i,
+  /turnsharedsecret/i
 ];
 
 /**

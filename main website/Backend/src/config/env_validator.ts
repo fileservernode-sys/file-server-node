@@ -1,4 +1,5 @@
 import { config, isCameraSignalingStrictTlsEnv } from './env.js';
+import { validateTurnConfiguration } from './turn_config.js';
 import { appLogger } from '../observability/logger.js';
 import { normalizeExactOrigin } from '../utils/ws_upgrade_security.js';
 
@@ -18,6 +19,8 @@ export interface EnvValidationResult {
     emailProviderConfigured: boolean;
     fcmConfigured: boolean;
     notificationWorkerEnabled: boolean;
+    turnConfigured: boolean;
+    turnTlsEnabled: boolean;
   };
 }
 
@@ -177,6 +180,25 @@ export function validateEnvironment(configOverride?: Record<string, any>): EnvVa
     errors.push(`Disabling CAMERA_SIGNALING_REQUIRE_TLS in ${cfg.NODE_ENV} is forbidden; wss:// is mandatory.`);
   }
 
+  // 7. Camera STUN/TURN (Coturn) Configuration (Phase 22.3)
+  const rawTurnEnabled = (cfg as Record<string, unknown>).TURN_ENABLED === true ||
+    (cfg as Record<string, unknown>).TURN_ENABLED === 'true';
+  const hasExplicitTurnInputs = Boolean(
+    rawTurnEnabled ||
+    (typeof cfg.TURN_SHARED_SECRET === 'string' && cfg.TURN_SHARED_SECRET.trim().length > 0) ||
+    (typeof cfg.TURN_REALM === 'string' && cfg.TURN_REALM.trim().length > 0) ||
+    (typeof cfg.TURN_PUBLIC_HOSTS === 'string' && cfg.TURN_PUBLIC_HOSTS.trim().length > 0) ||
+    cfg.TURN_TLS_ENABLED === true ||
+    cfg.TURN_TLS_ENABLED === 'true'
+  );
+  const turnValidation = validateTurnConfiguration(cfg);
+  if (hasExplicitTurnInputs) {
+    errors.push(...turnValidation.errors);
+    warnings.push(...turnValidation.warnings);
+  } else if (isStrictTlsEnv) {
+    warnings.push('Camera TURN infrastructure is incomplete; /api/v1/cameras/:cameraId/turn-credentials will fail closed until TURN_* variables are configured.');
+  }
+
   const valid = errors.length === 0;
 
   const result: EnvValidationResult = {
@@ -194,7 +216,9 @@ export function validateEnvironment(configOverride?: Record<string, any>): EnvVa
       gatewayDomain: cfg.REMOTENODE_GATEWAY_DOMAIN,
       emailProviderConfigured: hasBrevo || hasSmtp,
       fcmConfigured: hasFcm,
-      notificationWorkerEnabled: cfg.NOTIFICATION_WORKER_ENABLED
+      notificationWorkerEnabled: cfg.NOTIFICATION_WORKER_ENABLED,
+      turnConfigured: turnValidation.valid,
+      turnTlsEnabled: turnValidation.tlsEnabled
     }
   };
 

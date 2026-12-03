@@ -150,6 +150,7 @@ export interface CameraSignalingServiceConfig {
   rateLimitPerMin: number;
   maxViewersPerCamera: number;
   reaperIntervalMs: number;
+  heartbeatTimeoutMs: number;
   allowedOrigins?: string[];
   requireSecureTransport?: boolean;
   trustProxy?: string;
@@ -266,6 +267,7 @@ export interface CameraSignalingMetrics {
     revocationsTriggered: number;
     expiredCleanups: number;
     clientTerminations: number;
+    zombieHeartbeatTimeouts: number;
   };
   latencies: {
     authHandshake: LatencySummary;
@@ -282,6 +284,9 @@ export interface CameraSignalingPublicState {
   lastHeartbeatAt: string | null;
   activeViewerConnections: number;
   maxViewersPerCamera: number;
+  scope: 'LOCAL_PROCESS';
+  connectivityStatus: 'CONNECTED_LOCAL' | 'UNVERIFIED_OFF_INSTANCE';
+  availabilityAuthoritative: boolean;
 }
 
 const VALID_ACTIVE_VIEWING_STATUSES = new Set<CameraStreamSessionStatus>([
@@ -373,6 +378,7 @@ export class CameraSignalingService {
   private revocationsTriggered = 0;
   private expiredCleanups = 0;
   private clientTerminations = 0;
+  private zombieHeartbeatTimeouts = 0;
 
   private authHandshakeLatency = new BoundedLatencyRecorder(256);
   private signalingHeartbeatLatency = new BoundedLatencyRecorder(256);
@@ -398,6 +404,7 @@ export class CameraSignalingService {
       rateLimitPerMin: overrides.rateLimitPerMin ?? config.CAMERA_SIGNALING_RATE_LIMIT_PER_MIN ?? 240,
       maxViewersPerCamera: overrides.maxViewersPerCamera ?? config.CAMERA_SIGNALING_MAX_VIEWERS_PER_CAMERA ?? 5,
       reaperIntervalMs: overrides.reaperIntervalMs ?? config.CAMERA_SIGNALING_REAPER_INTERVAL_MS ?? 30000,
+      heartbeatTimeoutMs: overrides.heartbeatTimeoutMs ?? config.CAMERA_SIGNALING_HEARTBEAT_TIMEOUT_MS ?? 25000,
       allowedOrigins: Array.from(this.allowedOriginsSet),
       requireSecureTransport: isStrictTlsEnv
         ? true
@@ -641,7 +648,8 @@ export class CameraSignalingService {
         viewerEvictions: this.viewerEvictions,
         revocationsTriggered: this.revocationsTriggered,
         expiredCleanups: this.expiredCleanups,
-        clientTerminations: this.clientTerminations
+        clientTerminations: this.clientTerminations,
+        zombieHeartbeatTimeouts: this.zombieHeartbeatTimeouts
       },
       latencies: {
         authHandshake: this.authHandshakeLatency.getSummary(),
@@ -653,15 +661,38 @@ export class CameraSignalingService {
   public getCameraSignalingState(cameraId: string): CameraSignalingPublicState {
     const camConn = this.cameraConnections.get(cameraId);
     const activeViewers = this.countLiveViewersForCamera(cameraId);
+    const cameraConnected = Boolean(camConn && !camConn.isClosed && !camConn.isEvicted);
     return {
       cameraId,
       signalingPath: this.cfg.path,
       protocolVersion: CAMERA_SIGNALING_PROTOCOL_VERSION,
-      cameraConnected: Boolean(camConn && !camConn.isClosed && !camConn.isEvicted),
+      cameraConnected,
       connectedAt: camConn ? camConn.connectedAt.toISOString() : null,
       lastHeartbeatAt: camConn ? camConn.lastHeartbeatAt.toISOString() : null,
       activeViewerConnections: activeViewers,
-      maxViewersPerCamera: this.cfg.maxViewersPerCamera
+      maxViewersPerCamera: this.cfg.maxViewersPerCamera,
+      scope: 'LOCAL_PROCESS',
+      connectivityStatus: cameraConnected ? 'CONNECTED_LOCAL' : 'UNVERIFIED_OFF_INSTANCE',
+      availabilityAuthoritative: cameraConnected
+    };
+  }
+
+  /**
+   * Returns strictly non-secret live signaling connectivity state for a single viewer session.
+   * Used by Phase 23.2 customer session inspection so database ACTIVE state is never confused
+   * with an actively attached WebSocket signaling session.
+   */
+  public getViewerSessionRuntimeState(sessionId: string): {
+    signalingConnected: boolean;
+    connectedAt: string | null;
+    lastHeartbeatAt: string | null;
+  } {
+    const viewerConn = this.viewerConnections.get(sessionId);
+    const signalingConnected = Boolean(viewerConn && !viewerConn.isClosed && !viewerConn.isEvicted);
+    return {
+      signalingConnected,
+      connectedAt: signalingConnected && viewerConn ? viewerConn.connectedAt.toISOString() : null,
+      lastHeartbeatAt: signalingConnected && viewerConn ? viewerConn.lastHeartbeatAt.toISOString() : null
     };
   }
 
@@ -787,6 +818,14 @@ export class CameraSignalingService {
 
     socket.on('message', (data: RawData, isBinary: boolean) => {
       void this.handleRawMessage(pending, data, isBinary);
+    });
+
+    socket.on('ping', () => {
+      this.touchSocketHeartbeat(socket);
+    });
+
+    socket.on('pong', () => {
+      this.touchSocketHeartbeat(socket);
     });
 
     socket.on('close', () => {
@@ -1334,6 +1373,8 @@ export class CameraSignalingService {
       this.sendErrorSafe(conn.socket, 'SIGNALING_RATE_LIMITED', 'Signaling message rate limit exceeded.');
       return;
     }
+
+    conn.lastHeartbeatAt = new Date();
 
     if (messageType === 'SIGNALING_AUTH') {
       this.recordRejectedMessage('other');
@@ -2184,9 +2225,58 @@ export class CameraSignalingService {
     return existing;
   }
 
+  private touchSocketHeartbeat(socket: WebSocket): void {
+    const authConn = this.socketToAuthConn.get(socket);
+    if (!authConn || authConn.isClosed || authConn.isEvicted) return;
+    if (!this.isConnectionAuthoritative(authConn)) return;
+    authConn.lastHeartbeatAt = new Date();
+  }
+
   private async runReaperCycle(): Promise<void> {
     if (this.isShuttingDown) return;
     const now = new Date();
+    const nowMs = now.getTime();
+    const heartbeatTimeoutMs = this.cfg.heartbeatTimeoutMs;
+
+    for (const camConn of Array.from(this.cameraConnections.values())) {
+      if (camConn.isClosed || camConn.isEvicted || !this.isConnectionAuthoritative(camConn)) continue;
+      if (nowMs - camConn.lastHeartbeatAt.getTime() < heartbeatTimeoutMs) continue;
+
+      camConn.isClosed = true;
+      camConn.isEvicted = true;
+      if (this.cameraConnections.get(camConn.cameraId)?.epoch === camConn.epoch) {
+        this.cameraConnections.delete(camConn.cameraId);
+      }
+      this.socketToAuthConn.delete(camConn.socket);
+      this.evictedConnections++;
+      this.zombieHeartbeatTimeouts++;
+      this.cameraEvictions++;
+
+      for (const viewerConn of this.viewerConnections.values()) {
+        if (viewerConn.cameraId === camConn.cameraId && !viewerConn.isClosed && !viewerConn.isEvicted) {
+          this.sendJsonSafe(viewerConn.socket, {
+            version: CAMERA_SIGNALING_PROTOCOL_VERSION,
+            type: 'PEER_DISCONNECTED',
+            role: 'CAMERA',
+            cameraId: camConn.cameraId,
+            sessionId: viewerConn.sessionId,
+            temporary: true,
+            reason: 'Camera signaling heartbeat timed out'
+          });
+        }
+      }
+
+      this.sendJsonSafe(camConn.socket, {
+        version: CAMERA_SIGNALING_PROTOCOL_VERSION,
+        type: 'SIGNALING_DISCONNECTED',
+        code: 'HEARTBEAT_TIMEOUT',
+        cameraId: camConn.cameraId,
+        reason: 'Camera signaling heartbeat timed out'
+      });
+      try {
+        camConn.socket.close(4008, 'Heartbeat timeout');
+      } catch {}
+    }
 
     for (const viewerConn of Array.from(this.viewerConnections.values())) {
       if (viewerConn.isClosed || viewerConn.isEvicted) continue;
@@ -2220,6 +2310,46 @@ export class CameraSignalingService {
 
         this.sendErrorSafe(viewerConn.socket, 'SESSION_EXPIRED', 'Viewing session has expired.');
         this.closeViewerOnTerminalSession(viewerConn, 'SESSION_EXPIRED');
+        continue;
+      }
+
+      if (nowMs - viewerConn.lastHeartbeatAt.getTime() >= heartbeatTimeoutMs) {
+        viewerConn.isClosed = true;
+        viewerConn.isEvicted = true;
+        if (this.viewerConnections.get(viewerConn.sessionId)?.epoch === viewerConn.epoch) {
+          this.viewerConnections.delete(viewerConn.sessionId);
+        }
+        this.socketToAuthConn.delete(viewerConn.socket);
+        this.sessionNegotiationState.delete(viewerConn.sessionId);
+        this.releaseViewerSlot(viewerConn.connectionId);
+        this.evictedConnections++;
+        this.zombieHeartbeatTimeouts++;
+        this.viewerEvictions++;
+
+        const camConn = this.cameraConnections.get(viewerConn.cameraId);
+        if (camConn && !camConn.isClosed && !camConn.isEvicted) {
+          this.sendJsonSafe(camConn.socket, {
+            version: CAMERA_SIGNALING_PROTOCOL_VERSION,
+            type: 'PEER_DISCONNECTED',
+            role: 'VIEWER',
+            cameraId: viewerConn.cameraId,
+            sessionId: viewerConn.sessionId,
+            temporary: false,
+            reason: 'Viewer signaling heartbeat timed out'
+          });
+        }
+
+        this.sendJsonSafe(viewerConn.socket, {
+          version: CAMERA_SIGNALING_PROTOCOL_VERSION,
+          type: 'SIGNALING_DISCONNECTED',
+          code: 'HEARTBEAT_TIMEOUT',
+          cameraId: viewerConn.cameraId,
+          sessionId: viewerConn.sessionId,
+          reason: 'Viewer signaling heartbeat timed out'
+        });
+        try {
+          viewerConn.socket.close(4008, 'Heartbeat timeout');
+        } catch {}
       }
     }
   }

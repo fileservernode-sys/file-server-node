@@ -394,5 +394,39 @@ export const adminSqlDestructiveRateLimitConfig = {
   errorResponseBuilder: buildRateLimitErrorResponse
 };
 
+/**
+ * TIER G: Camera Ephemeral TURN Credential Issuance (Phase 22.3 / 19.5 Section 5.2)
+ * Limit: 5 req/min per (User/Device Token Identity + Camera ID + IP)
+ * Prevents TURN credential minting abuse and relay bandwidth draining.
+ */
+export const cameraTurnCredentialRateLimitConfig = {
+  max: 5,
+  timeWindow: '1 minute',
+  hook: 'preHandler' as const,
+  keyGenerator: (req: FastifyRequest) => {
+    const ip = resolveClientIp(req) || '127.0.0.1';
+    const cameraId = (req as any)?.params?.cameraId || 'unknown_camera';
+    const userId = (req as any)?.customerSession?.userId || (req as any)?.user?.id;
+    if (userId) {
+      return `cam_turn_${userId}_${cameraId}_${ip}`;
+    }
+
+    const deviceCredHeader = req.headers['x-device-credential'];
+    if (typeof deviceCredHeader === 'string' && deviceCredHeader.trim().length > 0) {
+      return `cam_turn_dev_${hashIdentifier(deviceCredHeader.trim())}_${cameraId}_${ip}`;
+    }
+
+    try {
+      const { token } = extractCustomerToken(req);
+      if (token) {
+        return `cam_turn_tok_${hashIdentifier(token)}_${cameraId}_${ip}`;
+      }
+    } catch {}
+
+    return `cam_turn_unauth_${cameraId}_${ip}`;
+  },
+  errorResponseBuilder: buildRateLimitErrorResponse
+};
+
 
 

@@ -203,3 +203,62 @@ export function getAdminCspHeader(): string {
     "object-src 'none'"
   ].join('; ');
 }
+
+/**
+ * Constructs a strict Content Security Policy (CSP) header for the Browser Camera Dashboard (Phase 23.1).
+ * Enforces script-src 'self' (zero inline scripts), frame-ancestors 'none', media-src for WebRTC MediaStreams,
+ * and fail-closed connect-src allowances restricted to ZdexCloud control-plane HTTPS & WSS signaling origins.
+ */
+export function getCameraDashboardCspHeader(options?: {
+  allowLocalDev?: boolean;
+  extraConnectOrigins?: string[];
+}): string {
+  const connectSources = new Set<string>([
+    "'self'",
+    'https://api.zdexcloud.com',
+    'wss://api.zdexcloud.com'
+  ]);
+
+  if (options?.allowLocalDev) {
+    connectSources.add('http://localhost:4000');
+    connectSources.add('ws://localhost:4000');
+    connectSources.add('http://127.0.0.1:4000');
+    connectSources.add('ws://127.0.0.1:4000');
+  }
+
+  for (const rawOrigin of options?.extraConnectOrigins || []) {
+    if (typeof rawOrigin !== 'string' || !rawOrigin.trim()) continue;
+    try {
+      const parsed = new URL(rawOrigin.trim());
+      if (parsed.protocol === 'https:' || parsed.protocol === 'wss:') {
+        connectSources.add(`${parsed.protocol}//${parsed.host}`);
+        connectSources.add(`https://${parsed.host}`);
+        connectSources.add(`wss://${parsed.host}`);
+      } else if (
+        options?.allowLocalDev &&
+        (parsed.protocol === 'http:' || parsed.protocol === 'ws:') &&
+        (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1')
+      ) {
+        connectSources.add(`http://${parsed.host}`);
+        connectSources.add(`ws://${parsed.host}`);
+      }
+    } catch {
+      // Ignore malformed origins fail-closed
+    }
+  }
+
+  return [
+    "default-src 'self'",
+    "script-src 'self'",
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+    "font-src 'self' https://fonts.gstatic.com data:",
+    "img-src 'self' data:",
+    "media-src 'self' blob: mediastream:",
+    `connect-src ${Array.from(connectSources).join(' ')}`,
+    "frame-src 'none'",
+    "frame-ancestors 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+    "object-src 'none'"
+  ].join('; ');
+}

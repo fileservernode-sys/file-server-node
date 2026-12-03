@@ -234,6 +234,7 @@ export const envSchema = z.object({
   CAMERA_SIGNALING_RATE_LIMIT_PER_MIN: z.coerce.number().int().min(10).max(10000).default(240),
   CAMERA_SIGNALING_MAX_VIEWERS_PER_CAMERA: z.coerce.number().int().min(1).max(100).default(5),
   CAMERA_SIGNALING_REAPER_INTERVAL_MS: z.coerce.number().int().min(1000).max(300000).default(30000),
+  CAMERA_SIGNALING_HEARTBEAT_TIMEOUT_MS: z.coerce.number().int().min(5000).max(300000).default(25000),
   CAMERA_SIGNALING_ALLOWED_ORIGINS: z.string().optional().default(''),
   CAMERA_SIGNALING_REQUIRE_TLS: z.preprocess(
     (val) => {
@@ -257,6 +258,44 @@ export const envSchema = z.object({
     },
     z.boolean()
   ).default(true),
+  // WebRTC STUN / TURN (Coturn) Infrastructure Configuration (Phase 22.3)
+  TURN_ENABLED: z.preprocess(
+    (val) => {
+      if (val === undefined || val === '') return false;
+      if (val === true || val === 'true') return true;
+      if (val === false || val === 'false') return false;
+      return val;
+    },
+    z.boolean()
+  ).default(false),
+  TURN_SHARED_SECRET: z.string().default(''),
+  TURN_REALM: z.string().trim().default(''),
+  TURN_PUBLIC_HOSTS: z.string().trim().default(''),
+  TURN_UDP_PORT: z.coerce.number().int().min(1).max(65535).default(3478),
+  TURN_TCP_PORT: z.coerce.number().int().min(1).max(65535).default(3478),
+  TURN_TLS_ENABLED: z.preprocess(
+    (val) => {
+      if (val === undefined || val === '') return false;
+      if (val === true || val === 'true') return true;
+      if (val === false || val === 'false') return false;
+      return val;
+    },
+    z.boolean()
+  ).default(false),
+  TURN_TLS_HOST: z.string().trim().default(''),
+  TURN_TLS_PORT: z.coerce.number().int().min(1).max(65535).default(5349),
+  TURN_TLS_CERT_CONFIGURED: z.preprocess(
+    (val) => {
+      if (val === undefined || val === '') return false;
+      if (val === true || val === 'true') return true;
+      if (val === false || val === 'false') return false;
+      return val;
+    },
+    z.boolean()
+  ).default(false),
+  TURN_RELAY_MIN_PORT: z.coerce.number().int().min(1024).max(65535).default(49152),
+  TURN_RELAY_MAX_PORT: z.coerce.number().int().min(1024).max(65535).default(65535),
+  TURN_CREDENTIAL_TTL_SECONDS: z.coerce.number().int().min(60).max(3600).default(600),
   EMAIL_TRACKING_CLEANUP_DRY_RUN: z.preprocess(
     (val) => (val === undefined ? false : val === 'true' || val === true),
     z.boolean()
@@ -268,6 +307,36 @@ export const envSchema = z.object({
       path: ['CAMERA_SIGNALING_REQUIRE_TLS'],
       message: `Disabling CAMERA_SIGNALING_REQUIRE_TLS in ${val.NODE_ENV} is forbidden; wss:// is mandatory.`
     });
+  }
+  if (val.TURN_RELAY_MIN_PORT >= val.TURN_RELAY_MAX_PORT) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['TURN_RELAY_MIN_PORT'],
+      message: 'TURN_RELAY_MIN_PORT must be strictly less than TURN_RELAY_MAX_PORT.'
+    });
+  }
+  if (val.TURN_ENABLED && isCameraSignalingStrictTlsEnv(val.NODE_ENV)) {
+    if (!val.TURN_SHARED_SECRET || val.TURN_SHARED_SECRET.trim().length < 32) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['TURN_SHARED_SECRET'],
+        message: `TURN_SHARED_SECRET (minimum 32 chars) is mandatory when TURN_ENABLED=true in ${val.NODE_ENV}.`
+      });
+    }
+    if (!val.TURN_REALM || !val.TURN_REALM.trim()) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['TURN_REALM'],
+        message: `TURN_REALM is mandatory when TURN_ENABLED=true in ${val.NODE_ENV}.`
+      });
+    }
+    if (!val.TURN_PUBLIC_HOSTS || !val.TURN_PUBLIC_HOSTS.trim()) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['TURN_PUBLIC_HOSTS'],
+        message: `TURN_PUBLIC_HOSTS is mandatory when TURN_ENABLED=true in ${val.NODE_ENV}.`
+      });
+    }
   }
 });
 

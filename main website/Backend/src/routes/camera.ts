@@ -1,18 +1,21 @@
 import { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { z } from 'zod';
-import { CameraStatus, CameraEndpointStatus, CameraUsageCategory } from '@prisma/client';
+import { CameraStatus, CameraEndpointStatus, CameraUsageCategory, CameraStreamSessionStatus } from '@prisma/client';
 import { getAuthUser } from '../middleware/customer-auth.js';
 import {
   expensiveCustomerRateLimitConfig,
-  customerStandardRateLimitConfig
+  customerStandardRateLimitConfig,
+  cameraTurnCredentialRateLimitConfig
 } from '../middleware/rate_limit_presets.js';
 import { createSuccessResponse } from '../schemas/response.js';
-import { ValidationError } from '../errors/app-error.js';
+import { UnauthorizedError, ValidationError } from '../errors/app-error.js';
 import { resolveClientIp } from '../utils/ip.js';
 import { CameraService } from '../services/camera_service.js';
 import { CameraDeviceIdentityService } from '../services/camera_device_identity_service.js';
 import { CameraLifecycleService } from '../services/camera_lifecycle_service.js';
 import { defaultCameraSignalingService } from '../services/camera_signaling_service.js';
+import { getNonSecretMediaFoundationDescriptor } from '../services/camera_webrtc_architecture.js';
+import { TurnCredentialService, TurnCallerActor } from '../services/turn_credential_service.js';
 
 // Input Validation Schemas
 const registerCameraSchema = z.object({
@@ -52,8 +55,19 @@ const updateCameraConfigSchema = z.object({
 });
 
 const cameraIdParamSchema = z.object({
-  cameraId: z.string().min(1, 'Valid cameraId is required')
+  cameraId: z
+    .string()
+    .trim()
+    .min(1, 'Valid cameraId is required')
+    .max(128, 'Valid cameraId is required')
+    .regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/, 'Valid cameraId is required')
 });
+
+const turnCredentialsRequestSchema = z
+  .object({
+    sessionId: z.string().trim().min(1, 'Valid sessionId is required').max(128)
+  })
+  .strict();
 
 const cameraHeartbeatSchema = z.object({
   deviceId: z.string().min(1).optional(),
@@ -91,6 +105,14 @@ const usageQuerySchema = z.object({
   from: z.string().datetime({ offset: true }).or(z.string().regex(/^\d{4}-\d{2}-\d{2}/)).optional(),
   to: z.string().datetime({ offset: true }).or(z.string().regex(/^\d{4}-\d{2}-\d{2}/)).optional(),
   limit: z.coerce.number().int().min(1).max(100).optional(),
+  page: z.coerce.number().int().min(1).optional()
+});
+
+const listSessionsQuerySchema = z.object({
+  cameraId: z.string().min(1).max(128).optional(),
+  status: z.nativeEnum(CameraStreamSessionStatus).optional(),
+  includeInactive: z.enum(['true', 'false']).optional(),
+  limit: z.coerce.number().int().min(1).max(50).optional(),
   page: z.coerce.number().int().min(1).optional()
 });
 
@@ -175,6 +197,56 @@ export async function cameraRoutes(app: FastifyInstance): Promise<void> {
       }
 
       const result = await CameraService.getUsageRecords(user.id, parseResult.data);
+      return reply.status(200).send(createSuccessResponse(result));
+    }
+  );
+
+  /**
+   * GET /api/v1/cameras/sessions
+   * Account-scoped non-secret viewer session listing (Phase 23.2).
+   * Registered before :cameraId to prevent path collision.
+   */
+  app.get(
+    '/cameras/sessions',
+    {
+      config: {
+        rateLimit: customerStandardRateLimitConfig
+      }
+    },
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      const user = await getAuthUser(request);
+      const parseResult = listSessionsQuerySchema.safeParse(request.query);
+
+      if (!parseResult.success) {
+        throw new ValidationError(parseResult.error.errors.map(e => e.message).join(', '));
+      }
+
+      const result = await CameraService.listViewingSessions(user.id, {
+        cameraId: parseResult.data.cameraId,
+        status: parseResult.data.status,
+        includeInactive: parseResult.data.includeInactive === 'true',
+        limit: parseResult.data.limit,
+        page: parseResult.data.page
+      });
+      return reply.status(200).send(createSuccessResponse(result));
+    }
+  );
+
+  /**
+   * GET /api/v1/cameras/devices
+   * Account-scoped non-secret Android device listing with authoritative Camera association eligibility.
+   * Registered before :cameraId to prevent path collision.
+   */
+  app.get(
+    '/cameras/devices',
+    {
+      config: {
+        rateLimit: customerStandardRateLimitConfig
+      }
+    },
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      const user = await getAuthUser(request);
+      const result = await CameraService.listCameraDevices(user.id);
       return reply.status(200).send(createSuccessResponse(result));
     }
   );
@@ -706,8 +778,43 @@ export async function cameraRoutes(app: FastifyInstance): Promise<void> {
       // Enforce strict account ownership (throws NotFoundError if unowned/nonexistent)
       await CameraService.getCameraStatus(user.id, params.data.cameraId);
       const signaling = defaultCameraSignalingService.getCameraSignalingState(params.data.cameraId);
+      const mediaFoundation = getNonSecretMediaFoundationDescriptor();
 
-      return reply.status(200).send(createSuccessResponse({ signaling }));
+      return reply.status(200).send(createSuccessResponse({ signaling, mediaFoundation }));
+    }
+  );
+
+  /**
+   * GET /api/v1/cameras/:cameraId/sessions
+   * Camera-scoped non-secret viewer session listing (Phase 23.2).
+   */
+  app.get(
+    '/cameras/:cameraId/sessions',
+    {
+      config: {
+        rateLimit: customerStandardRateLimitConfig
+      }
+    },
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      const user = await getAuthUser(request);
+      const params = cameraIdParamSchema.safeParse(request.params);
+      if (!params.success) {
+        throw new ValidationError('Invalid cameraId parameter');
+      }
+
+      const parseResult = listSessionsQuerySchema.safeParse(request.query);
+      if (!parseResult.success) {
+        throw new ValidationError(parseResult.error.errors.map(e => e.message).join(', '));
+      }
+
+      const result = await CameraService.listViewingSessions(user.id, {
+        cameraId: params.data.cameraId,
+        status: parseResult.data.status,
+        includeInactive: parseResult.data.includeInactive === 'true',
+        limit: parseResult.data.limit,
+        page: parseResult.data.page
+      });
+      return reply.status(200).send(createSuccessResponse(result));
     }
   );
 
@@ -756,6 +863,90 @@ export async function cameraRoutes(app: FastifyInstance): Promise<void> {
       );
 
       return reply.status(200).send(createSuccessResponse(result));
+    }
+  );
+
+  /**
+   * POST /api/v1/cameras/:cameraId/turn-credentials
+   * Phase 22.3: Issues short-lived, session-bound Coturn REST HMAC-SHA1 ICE credentials
+   * strictly for an authorized, unexpired CameraStreamSession belonging to the target camera.
+   */
+  app.post(
+    '/cameras/:cameraId/turn-credentials',
+    {
+      config: {
+        rateLimit: cameraTurnCredentialRateLimitConfig
+      }
+    },
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      const params = cameraIdParamSchema.safeParse(request.params);
+      if (!params.success) {
+        throw new ValidationError('Invalid cameraId parameter');
+      }
+
+      const body = turnCredentialsRequestSchema.safeParse(request.body ?? {});
+      if (!body.success) {
+        throw new ValidationError(body.error.errors.map(e => e.message).join(', '));
+      }
+
+      const hasDeviceHeader =
+        typeof request.headers['x-device-credential'] === 'string' &&
+        request.headers['x-device-credential'].trim().length > 0;
+      const authHeader = typeof request.headers.authorization === 'string' ? request.headers.authorization : '';
+      const bearerRaw = authHeader.startsWith('Bearer ') ? authHeader.substring(7).trim() : '';
+      const isDeviceRuntimeBearer = bearerRaw.startsWith('dst_');
+      const hasSessionCookie = Boolean(
+        request.cookies &&
+        (request.cookies['__Host-zdex_session'] ||
+          request.cookies['zdex_session'] ||
+          (request.cookies as Record<string, string | undefined>)['__Host_zdex_session'])
+      );
+
+      if ((hasDeviceHeader || isDeviceRuntimeBearer) && hasSessionCookie) {
+        throw new UnauthorizedError(
+          'Conflicting user and device authentication credentials supplied.',
+          'CONFLICTING_CREDENTIALS'
+        );
+      }
+
+      let actor: TurnCallerActor;
+      if (hasDeviceHeader || isDeviceRuntimeBearer) {
+        const expectedDeviceId =
+          typeof request.headers['x-device-id'] === 'string' && request.headers['x-device-id'].trim().length > 0
+            ? request.headers['x-device-id'].trim()
+            : undefined;
+        const authDevice = await CameraLifecycleService.authenticateDeviceRequest(request, {
+          expectedDeviceId
+        });
+        actor = {
+          actorType: 'DEVICE',
+          userId: authDevice.userId,
+          deviceId: authDevice.deviceId
+        };
+      } else {
+        const user = await getAuthUser(request);
+        actor = {
+          actorType: 'USER',
+          userId: user.id
+        };
+      }
+
+      const clientIp = resolveClientIp(request);
+      const userAgent = request.headers['user-agent'] as string | undefined;
+
+      const credentialsResult = await TurnCredentialService.issueCredentialsForAuthorizedSession({
+        cameraId: params.data.cameraId,
+        sessionId: body.data.sessionId,
+        actor,
+        context: {
+          ip: clientIp,
+          userAgent
+        }
+      });
+
+      reply.header('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+      reply.header('Pragma', 'no-cache');
+      return reply.status(200).send(createSuccessResponse(credentialsResult));
     }
   );
 }

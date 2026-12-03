@@ -8,7 +8,7 @@ import { globalErrorHandler } from './middleware/error-handler.js';
 import { createErrorResponse, createSuccessResponse } from './schemas/response.js';
 import { apiV1Routes } from './routes/index.js';
 import { defaultGatewayService } from './gateway/gateway_service.js';
-import { getAdminCspHeader } from './utils/security.js';
+import { getAdminCspHeader, getCameraDashboardCspHeader } from './utils/security.js';
 import { metricsCollector } from './observability/metrics.js';
 import { checkDatabaseReadiness } from './config/database.js';
 import { RequestContextStore } from './observability/request_context.js';
@@ -147,7 +147,12 @@ export async function buildApp(): Promise<FastifyInstance> {
         '*.pairingChallengeToken',
         '*.connectionToken',
         '*.sessionTokenHash',
-        '*.credentialHash'
+        '*.credentialHash',
+        '*.credential',
+        '*.iceServers',
+        'TURN_SHARED_SECRET',
+        'turnSharedSecret',
+        'data.iceServers'
       ]
     }
   });
@@ -204,6 +209,28 @@ export async function buildApp(): Promise<FastifyInstance> {
     if (urlPath === '/admin' || urlPath.startsWith('/admin/') || urlPath.startsWith('/api/v1/admin/')) {
       reply.header('Content-Security-Policy', getAdminCspHeader());
       reply.header('X-Frame-Options', 'DENY');
+    } else if (
+      urlPath === '/cameras' ||
+      urlPath === '/cameras/' ||
+      urlPath === '/cameras.html' ||
+      urlPath === '/pages/cameras.html' ||
+      urlPath === '/camera-details' ||
+      urlPath === '/camera-details/' ||
+      urlPath === '/camera-details.html' ||
+      urlPath === '/pages/camera-details.html' ||
+      urlPath === '/api/v1/cameras' ||
+      urlPath.startsWith('/api/v1/cameras/')
+    ) {
+      const allowLocalDev = config.NODE_ENV === 'development' || config.NODE_ENV === 'test';
+      reply.header(
+        'Content-Security-Policy',
+        getCameraDashboardCspHeader({
+          allowLocalDev,
+          extraConnectOrigins: [config.API_BASE_URL]
+        })
+      );
+      reply.header('X-Frame-Options', 'DENY');
+      reply.header('Referrer-Policy', 'no-referrer');
     }
   });
 

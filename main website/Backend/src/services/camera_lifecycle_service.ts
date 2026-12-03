@@ -463,6 +463,8 @@ export class CameraLifecycleService {
     confirmedCommand?: 'START' | 'STOP';
     commandId?: string;
     commandRequestedAt?: Date | null;
+    errorCode?: string;
+    errorMessage?: string;
     authDeviceId: string;
     now: Date;
   }): {
@@ -538,7 +540,9 @@ export class CameraLifecycleService {
           status: 'FAILED',
           resolvedAt: params.now.toISOString(),
           resolvedByDeviceId: params.authDeviceId,
-          resultingStatus: params.targetStatus
+          resultingStatus: params.targetStatus,
+          ...(params.errorCode ? { errorCode: params.errorCode } : {}),
+          ...(params.errorMessage ? { errorMessage: params.errorMessage } : {})
         };
         return { updatedMeta: existingMeta, commandResolved: null };
       }
@@ -555,6 +559,20 @@ export class CameraLifecycleService {
           resultingStatus: CameraStatus.OFFLINE
         };
         return { updatedMeta: existingMeta, commandResolved: 'STOP' };
+      }
+
+      if (params.targetStatus === CameraStatus.ERROR) {
+        delete existingMeta.pendingCommand;
+        existingMeta.lastCommandResolution = {
+          ...pending,
+          status: 'FAILED',
+          resolvedAt: params.now.toISOString(),
+          resolvedByDeviceId: params.authDeviceId,
+          resultingStatus: params.targetStatus,
+          ...(params.errorCode ? { errorCode: params.errorCode } : {}),
+          ...(params.errorMessage ? { errorMessage: params.errorMessage } : {})
+        };
+        return { updatedMeta: existingMeta, commandResolved: null };
       }
     }
 
@@ -845,6 +863,8 @@ export class CameraLifecycleService {
           confirmedCommand: input.confirmedCommand,
           commandId: input.commandId,
           commandRequestedAt: commandRequestedAtDate,
+          errorCode: input.errorCode,
+          errorMessage: input.errorMessage,
           authDeviceId: input.authDevice.deviceId,
           now
         });
@@ -1073,6 +1093,8 @@ export class CameraLifecycleService {
           confirmedCommand: input.confirmedCommand,
           commandId: input.commandId,
           commandRequestedAt: commandRequestedAtDate,
+          errorCode: input.errorCode,
+          errorMessage: input.errorMessage,
           authDeviceId: input.authDevice.deviceId,
           now
         });
@@ -1411,13 +1433,14 @@ export class CameraLifecycleService {
           updatedMeta.reconnectingSince = meta.reconnectingSince || now.toISOString();
         } else if (nextStatus === CameraStatus.OFFLINE) {
           delete updatedMeta.reconnectingSince;
-          if (pending?.action === 'START') {
+          if (pending?.action === 'START' || pending?.action === 'STOP') {
             delete updatedMeta.pendingCommand;
             updatedMeta.lastCommandResolution = {
               ...pending,
               status: 'TIMED_OUT',
               resolvedAt: now.toISOString(),
-              resultingStatus: CameraStatus.OFFLINE
+              resultingStatus: CameraStatus.OFFLINE,
+              timeoutReason: staleReason
             };
           }
         }
