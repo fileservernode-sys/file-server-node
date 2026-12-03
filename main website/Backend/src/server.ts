@@ -100,6 +100,13 @@ async function startServer() {
       app.log.info(`📷 Background Camera Lifecycle Reconciliation Worker (${defaultCameraReconciliationWorker.getWorkerId()}) initialized.`);
     }
 
+    // Start bounded Recording Upload Orphan Recovery Worker when cloud recording storage is enabled (Phase 24.4)
+    const { defaultRecordingUploadReconciliationWorker } = await import('./services/recording_orphan_recovery_service.js');
+    if (config.RECORDING_STORAGE_ENABLED) {
+      defaultRecordingUploadReconciliationWorker.start();
+      app.log.info('🎞️ Background Recording Upload Orphan Reconciliation Worker initialized.');
+    }
+
     app.log.info(`🚀 Control Plane Backend & Gateway running at ${address}`);
     app.log.info(`📊 Health probes available at ${address}/health and ${address}/api/v1/health`);
 
@@ -152,6 +159,9 @@ async function startServer() {
           throw new Error('Camera lifecycle reconciliation worker still has an active cycle after stop().');
         }
         app.log.info('Camera lifecycle reconciliation worker stopped.');
+
+        await defaultRecordingUploadReconciliationWorker.stop();
+        app.log.info('Recording upload orphan reconciliation worker stopped.');
 
         // 1. Close Camera Signaling & Storage Gateway WebSocket Servers
         await defaultCameraSignalingService.stop();

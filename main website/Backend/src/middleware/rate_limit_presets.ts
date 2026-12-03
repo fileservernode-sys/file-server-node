@@ -428,5 +428,33 @@ export const cameraTurnCredentialRateLimitConfig = {
   errorResponseBuilder: buildRateLimitErrorResponse
 };
 
+/**
+ * TIER G: Camera Recording Upload Coordination (Phase 24.4)
+ * Limit: 90 req/min per (Device Identity + Camera ID + IP)
+ * Accommodates continuous keyframe-aligned segment presign + finalize + retries
+ * while throttling abusive segment/presign exhaustion bursts.
+ */
+export const cameraRecordingUploadRateLimitConfig = {
+  max: 90,
+  timeWindow: '1 minute',
+  hook: 'preHandler' as const,
+  keyGenerator: (req: FastifyRequest) => {
+    const ip = resolveClientIp(req) || '127.0.0.1';
+    const cameraId = (req as any)?.params?.cameraId || 'unknown_camera';
+    const deviceCredHeader = req.headers['x-device-credential'];
+    if (typeof deviceCredHeader === 'string' && deviceCredHeader.trim().length > 0) {
+      return `cam_rec_dev_${hashIdentifier(deviceCredHeader.trim())}_${cameraId}_${ip}`;
+    }
 
+    try {
+      const { token } = extractCustomerToken(req);
+      if (token) {
+        return `cam_rec_tok_${hashIdentifier(token)}_${cameraId}_${ip}`;
+      }
+    } catch {}
+
+    return `cam_rec_unauth_${cameraId}_${ip}`;
+  },
+  errorResponseBuilder: buildRateLimitErrorResponse
+};
 

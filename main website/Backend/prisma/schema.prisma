@@ -160,10 +160,17 @@ enum WebhookEventStatus {
 enum EntitlementCode {
   MAX_SERVERS
   PRIORITY_RELAY
+  MAX_CAMERAS
+  CAMERA_STREAMING
+  CAMERA_RECORDING
+  CAMERA_RECORDING_STORAGE_BYTES
+  CAMERA_RECORDING_RETENTION_DAYS
+  CAMERA_MAX_RECORDING_CAMERAS
 }
 
 enum EntitlementValueType {
   INTEGER
+  BIGINT
   BOOLEAN
 }
 
@@ -490,6 +497,17 @@ enum CameraAuditEventType {
   TURN_CREDENTIALS_ISSUED
   SIGNALING_AUTHENTICATED
   SIGNALING_AUTH_FAILED
+  RECORDING_SESSION_CREATED
+  RECORDING_SESSION_COMPLETED
+  RECORDING_SESSION_FAILED
+  RECORDING_UPLOAD_PRESIGNED
+  RECORDING_SEGMENT_FINALIZED
+  RECORDING_PLAYBACK_GRANTED
+  RECORDING_DOWNLOAD_GRANTED
+  RECORDING_DELETED
+  RECORDING_RETENTION_PURGED
+  RECORDING_ACCESS_DENIED
+  RECORDING_QUOTA_EXCEEDED
 }
 
 enum CameraUsageCategory {
@@ -497,6 +515,90 @@ enum CameraUsageCategory {
   TURN_RELAY_BYTES
   STREAM_SESSION_COUNT
   ACTIVE_CAMERA_HOURS
+  RECORDING_STORAGE_BYTES
+  RECORDING_UPLOAD_BYTES
+  RECORDING_PLAYBACK_BYTES
+  RECORDING_MINUTES
+}
+
+enum RecordingSessionStatus {
+  INITIALIZING
+  RECORDING
+  STOPPING
+  FINALIZING
+  COMPLETED
+  PARTIAL
+  FAILED
+  DELETING
+  DELETED
+}
+
+enum RecordingTriggerSource {
+  MANUAL
+  SCHEDULE
+  MOTION
+}
+
+enum RecordingSegmentStatus {
+  RESERVED
+  UPLOADING
+  UPLOADED_UNVERIFIED
+  READY
+  FAILED
+  ORPHANED
+  DELETING
+  DELETED
+}
+
+enum RecordingStorageProvider {
+  UNCONFIGURED
+  AWS_S3
+  CLOUDFLARE_R2
+  S3_COMPATIBLE
+}
+
+enum RecordingEncryptionMode {
+  NONE
+  PROVIDER_SSE_S3
+  PROVIDER_SSE_KMS
+  ENVELOPE_AES_GCM
+}
+
+enum RecordingStorageObjectStatus {
+  PENDING_PUT
+  STORED
+  DELETE_PENDING
+  DELETED
+  DELETE_FAILED
+}
+
+enum RecordingUploadProtocol {
+  PRESIGNED_SINGLE_PUT
+  PRESIGNED_MULTIPART
+}
+
+enum RecordingUploadAttemptStatus {
+  ISSUED
+  IN_PROGRESS
+  SUCCEEDED
+  EXPIRED
+  FAILED
+  CANCELLED
+}
+
+enum RecordingQuotaFullBehavior {
+  STOP_RECORDING
+  FIFO_OVERWRITE
+}
+
+enum RecordingUsageLedgerEntryType {
+  RESERVE
+  COMMIT_ADJUST
+  RESERVATION_RELEASE
+  USER_DELETE_RELEASE
+  RETENTION_PURGE_RELEASE
+  ORPHAN_RECLAIM
+  RECONCILIATION_ADJUST
 }
 
 // -----------------------------------------------------------------------------
@@ -543,6 +645,10 @@ model User {
   cameraAuditEvents       CameraAccessAuditEvent[]    @relation("UserCameraAuditEvents")
   cameraUsageRecords      CameraUsageRecord[]         @relation("UserCameraUsageRecords")
   installationClaims      DeviceInstallationClaim[]
+  cameraRecordingSessions CameraRecordingSession[]    @relation("UserCameraRecordingSessions")
+  recordingRetentionPolicies RecordingRetentionPolicy[] @relation("UserRecordingRetentionPolicies")
+  recordingQuotaState     UserRecordingQuotaState?    @relation("UserRecordingQuotaState")
+  recordingUsageLedgerEntries RecordingUsageLedger[]  @relation("UserRecordingUsageLedger")
 
   @@index([email])
 }
@@ -640,6 +746,8 @@ model Device {
   errorOccurrences ErrorOccurrence[]
   credential       DeviceAuthCredential?
   cameraInstances  CameraInstance[]      @relation("DeviceCameraInstances")
+  cameraRecordingSessions CameraRecordingSession[] @relation("DeviceCameraRecordingSessions")
+  recordingUploadAttempts RecordingUploadAttempt[] @relation("DeviceRecordingUploadAttempts")
 
   @@unique([userId, installationId])
   @@index([userId])
@@ -712,6 +820,8 @@ model CameraInstance {
   subscription   CameraSubscription?
   auditEvents    CameraAccessAuditEvent[]
   usageRecords   CameraUsageRecord[]
+  recordingSessions CameraRecordingSession[] @relation("CameraInstanceRecordingSessions")
+  retentionPolicies RecordingRetentionPolicy[] @relation("CameraRecordingRetentionPolicy")
 
   @@index([userId])
   @@index([deviceId])
@@ -839,6 +949,209 @@ model CameraUsageRecord {
   @@index([cameraInstanceId])
   @@index([category])
   @@index([periodStart, periodEnd])
+}
+
+// =============================================================================
+// CAMERA RECORDING & QUOTA FOUNDATION MODELS (PHASE 24.2)
+// =============================================================================
+
+/// Authoritative Cloud Recording Session Metadata (Strictly independent of CameraStreamSession)
+model CameraRecordingSession {
+  id                     String                  @id @default(cuid())
+  userId                 String
+  cameraInstanceId       String?
+  deviceId               String?
+  installationIdSnapshot String?
+  cameraNameSnapshot     String?
+  captureGeneration      Int?
+  triggerSource          RecordingTriggerSource  @default(MANUAL)
+  status                 RecordingSessionStatus  @default(INITIALIZING)
+  resolutionSnapshot     String?
+  fpsSnapshot            Int?
+  codecSnapshot          String                  @default("H264")
+  audioIncluded          Boolean                 @default(false)
+  startedAt              DateTime                @default(now())
+  endedAt                DateTime?
+  lastSegmentAt          DateTime?
+  totalDurationMs        BigInt                  @default(0)
+  totalCommittedBytes    BigInt                  @default(0)
+  segmentCount           Int                     @default(0)
+  lastSequenceNumber     Int                     @default(0)
+  maxDurationSeconds     Int                     @default(3600)
+  retentionExpiresAt     DateTime?
+  idempotencyKey         String                  @unique
+  leaseExpiresAt         DateTime?
+  deletedAt              DateTime?
+  version                Int                     @default(1)
+  createdAt              DateTime                @default(now())
+  updatedAt              DateTime                @updatedAt
+
+  user               User                      @relation("UserCameraRecordingSessions", fields: [userId], references: [id], onDelete: Restrict)
+  cameraInstance     CameraInstance?           @relation("CameraInstanceRecordingSessions", fields: [cameraInstanceId], references: [id], onDelete: SetNull)
+  device             Device?                   @relation("DeviceCameraRecordingSessions", fields: [deviceId], references: [id], onDelete: SetNull)
+  segments           CameraRecordingSegment[]  @relation("SessionRecordingSegments")
+  usageLedgerEntries RecordingUsageLedger[]
+
+  @@unique([id, userId], map: "rec_session_id_user_uniq")
+  @@index([userId, status, startedAt], map: "rec_session_user_status_start_idx")
+  @@index([cameraInstanceId, startedAt], map: "rec_session_cam_start_idx")
+  @@index([deviceId], map: "rec_session_device_idx")
+  @@index([status, leaseExpiresAt], map: "rec_session_status_lease_idx")
+  @@index([retentionExpiresAt, status], map: "rec_session_retention_status_idx")
+}
+
+/// Fixed-Duration, Keyframe-Aligned Playable Recording Segment Metadata
+model CameraRecordingSegment {
+  id                 String                 @id @default(cuid())
+  recordingSessionId String
+  userId             String
+  sequenceNumber     Int
+  status             RecordingSegmentStatus @default(RESERVED)
+  startedAt          DateTime
+  endedAt            DateTime?
+  durationMs         Int                    @default(0)
+  startPtsUs         BigInt?
+  endPtsUs           BigInt?
+  keyframeCount      Int                    @default(0)
+  codecProfileLevel  String?
+  containerFormat    String                 @default("FMP4_H264")
+  expectedMaxBytes   BigInt                 @default(0)
+  verifiedBytes      BigInt?
+  sha256Hex          String?                @db.VarChar(64)
+  idempotencyKey     String                 @unique
+  deletedAt          DateTime?
+  createdAt          DateTime               @default(now())
+  updatedAt          DateTime               @updatedAt
+
+  recordingSession   CameraRecordingSession @relation("SessionRecordingSegments", fields: [recordingSessionId, userId], references: [id, userId], onDelete: Restrict)
+  storageObject      RecordingStorageObject? @relation("SegmentStorageObject")
+  uploadAttempts     RecordingUploadAttempt[] @relation("SegmentUploadAttempts")
+  usageLedgerEntries RecordingUsageLedger[]
+
+  @@unique([id, userId], map: "rec_segment_id_user_uniq")
+  @@unique([recordingSessionId, sequenceNumber], map: "rec_segment_session_seq_uniq")
+  @@index([userId, status, updatedAt], map: "rec_segment_user_status_upd_idx")
+  @@index([recordingSessionId, status], map: "rec_segment_session_status_idx")
+}
+
+/// Private Cloud Object Storage Coordinates & Encryption Metadata (Never Exposed to Customer DTOs)
+model RecordingStorageObject {
+  id                          String                      @id @default(cuid())
+  segmentId                   String                      @unique
+  userId                      String
+  storageProvider             RecordingStorageProvider    @default(UNCONFIGURED)
+  region                      String                      @db.VarChar(64)
+  bucketName                  String                      @db.VarChar(128)
+  objectKey                   String                      @db.VarChar(320)
+  objectVersionId             String?                     @db.VarChar(191)
+  etag                        String?                     @db.VarChar(191)
+  verifiedChecksumSha256Base64 String?                    @db.VarChar(64)
+  contentType                 String                      @default("video/mp4") @db.VarChar(64)
+  sizeBytes                   BigInt                      @default(0)
+  encryptionMode              RecordingEncryptionMode     @default(NONE)
+  kmsKeyId                    String?                     @db.VarChar(191)
+  keyVersion                  Int                         @default(1)
+  dekEnvelopeCiphertext       String?                     @db.Text
+  status                      RecordingStorageObjectStatus @default(PENDING_PUT)
+  deleteRetryCount            Int                         @default(0)
+  lastDeleteError             String?                     @db.VarChar(512)
+  deletedAt                   DateTime?
+  createdAt                   DateTime                    @default(now())
+  updatedAt                   DateTime                    @updatedAt
+
+  segment CameraRecordingSegment @relation("SegmentStorageObject", fields: [segmentId, userId], references: [id, userId], onDelete: Restrict)
+
+  @@unique([segmentId, userId], map: "rec_storage_obj_seg_user_uniq")
+  @@unique([storageProvider, bucketName, objectKey], map: "rec_storage_obj_provider_bucket_key_uniq")
+  @@index([status, deleteRetryCount], map: "rec_storage_obj_status_retry_idx")
+  @@index([userId, status], map: "rec_storage_obj_user_status_idx")
+}
+
+/// Presigned Upload Authorization & Attempt Reconciliation Record
+model RecordingUploadAttempt {
+  id                 String                       @id @default(cuid())
+  segmentId          String
+  userId             String
+  deviceId           String?
+  attemptNumber      Int
+  uploadProtocol     RecordingUploadProtocol      @default(PRESIGNED_SINGLE_PUT)
+  multipartUploadId  String?                      @db.VarChar(191)
+  presignedIssuedAt  DateTime                     @default(now())
+  presignedExpiresAt DateTime
+  status             RecordingUploadAttemptStatus @default(ISSUED)
+  reportedBytes      BigInt?
+  failureCode        String?                      @db.VarChar(128)
+  completedAt        DateTime?
+  createdAt          DateTime                     @default(now())
+  updatedAt          DateTime                     @updatedAt
+
+  segment CameraRecordingSegment @relation("SegmentUploadAttempts", fields: [segmentId, userId], references: [id, userId], onDelete: Restrict)
+  device  Device?                @relation("DeviceRecordingUploadAttempts", fields: [deviceId], references: [id], onDelete: SetNull)
+
+  @@unique([segmentId, attemptNumber], map: "rec_upload_attempt_seg_num_uniq")
+  @@index([status, presignedExpiresAt], map: "rec_upload_attempt_status_exp_idx")
+  @@index([userId, status], map: "rec_upload_attempt_user_status_idx")
+  @@index([deviceId], map: "rec_upload_attempt_device_idx")
+}
+
+/// Plan-Bounded Recording Retention Policy per Account or Camera Override
+model RecordingRetentionPolicy {
+  id                       String                    @id @default(cuid())
+  userId                   String
+  cameraInstanceId         String?
+  policyScopeKey           String                    @default("ACCOUNT_DEFAULT") @db.VarChar(191)
+  entitledMaxRetentionDays Int                       @default(0)
+  configuredRetentionDays  Int                       @default(0)
+  quotaFullBehavior        RecordingQuotaFullBehavior @default(STOP_RECORDING)
+  legalHold                Boolean                   @default(false)
+  createdAt                DateTime                  @default(now())
+  updatedAt                DateTime                  @updatedAt
+
+  user           User            @relation("UserRecordingRetentionPolicies", fields: [userId], references: [id], onDelete: Cascade)
+  cameraInstance CameraInstance? @relation("CameraRecordingRetentionPolicy", fields: [cameraInstanceId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, policyScopeKey], map: "rec_retention_user_scope_uniq")
+  @@index([cameraInstanceId], map: "rec_retention_camera_idx")
+}
+
+/// Transactional Account Recording Storage Quota Balance (Row-Lock Target)
+model UserRecordingQuotaState {
+  id               String    @id @default(cuid())
+  userId           String    @unique
+  committedBytes   BigInt    @default(0)
+  reservedBytes    BigInt    @default(0)
+  lastReconciledAt DateTime?
+  version          Int       @default(1)
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  user User @relation("UserRecordingQuotaState", fields: [userId], references: [id], onDelete: Restrict)
+}
+
+/// Immutable Idempotent Audit Ledger for Recording Storage Byte Accounting
+model RecordingUsageLedger {
+  id                    String                        @id @default(cuid())
+  userId                String
+  recordingSessionId    String?
+  segmentId             String?
+  entryType             RecordingUsageLedgerEntryType
+  deltaCommittedBytes   BigInt                        @default(0)
+  deltaReservedBytes    BigInt                        @default(0)
+  committedBalanceAfter BigInt
+  reservedBalanceAfter  BigInt
+  idempotencyKey        String                        @unique
+  verificationSource    String?                       @db.VarChar(64)
+  reason                String                        @db.VarChar(255)
+  createdAt             DateTime                      @default(now())
+
+  user             User                    @relation("UserRecordingUsageLedger", fields: [userId], references: [id], onDelete: Restrict)
+  recordingSession CameraRecordingSession? @relation(fields: [recordingSessionId], references: [id], onDelete: SetNull)
+  segment          CameraRecordingSegment? @relation(fields: [segmentId], references: [id], onDelete: SetNull)
+
+  @@index([userId, createdAt], map: "rec_ledger_user_created_idx")
+  @@index([recordingSessionId], map: "rec_ledger_session_idx")
+  @@index([segmentId], map: "rec_ledger_segment_idx")
+  @@index([entryType, createdAt], map: "rec_ledger_type_created_idx")
 }
 
 /// Remote Relay Gateway Node Entity
@@ -1163,6 +1476,7 @@ model PlanEntitlement {
   planId                  String
   entitlementDefinitionId String
   intValue                Int?
+  bigIntValue             BigInt?
   boolValue               Boolean?
   createdAt               DateTime              @default(now())
   updatedAt               DateTime              @updatedAt

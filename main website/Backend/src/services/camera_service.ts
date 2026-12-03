@@ -19,7 +19,12 @@ import {
 } from '../errors/app-error.js';
 import { hashSessionToken } from '../utils/crypto.js';
 import { EntitlementService } from './billing/entitlement_service.js';
-import { CameraDeviceIdentityService, maskSafeIdentifier } from './camera_device_identity_service.js';
+import {
+  CameraDeviceIdentityService,
+  maskSafeIdentifier,
+  sanitizeCameraMetadataRecord,
+  sanitizeCustomerMetadataInput
+} from './camera_device_identity_service.js';
 import { CameraLifecycleService } from './camera_lifecycle_service.js';
 import { config } from '../config/env.js';
 import { sanitizeLogString, sanitizeLogMetadata, auditLogger } from '../observability/logger.js';
@@ -136,35 +141,23 @@ export interface ValidateViewingTokenResult {
 }
 
 function sanitizeCameraMetadataForViewer<T extends Record<string, any>>(camera: T): T {
-  if (!camera || !camera.metadata || typeof camera.metadata !== 'object') {
-    return camera;
+  return sanitizeCameraMetadataRecord(camera);
+}
+
+/**
+ * Safely narrows Prisma `JsonValue` camera metadata to extract command tracking fields.
+ */
+function extractCommandMetadataFields(metadata: unknown): {
+  pendingCommand: Record<string, any> | null;
+  lastCommandResolution: Record<string, any> | null;
+} {
+  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) {
+    return { pendingCommand: null, lastCommandResolution: null };
   }
-
-  const rawMeta = camera.metadata as Record<string, any>;
-  const {
-    pairingChallenge,
-    pairingChallengeToken: _pct,
-    connectionToken: _ct,
-    signalingUrl: _su,
-    token: _tok,
-    secret: _sec,
-    password: _pwd,
-    ...safeRest
-  } = rawMeta;
-
-  const sanitizedMeta: Record<string, any> = {
-    ...safeRest
-  };
-  if (pairingChallenge && typeof pairingChallenge === 'object') {
-    sanitizedMeta.pairingChallengeStatus = {
-      pending: Boolean(pairingChallenge.challengeHash),
-      expiresAt: pairingChallenge.expiresAt || null
-    };
-  }
-
+  const record = metadata as Record<string, any>;
   return {
-    ...camera,
-    metadata: sanitizedMeta
+    pendingCommand: (record.pendingCommand as Record<string, any> | undefined) || null,
+    lastCommandResolution: (record.lastCommandResolution as Record<string, any> | undefined) || null
   };
 }
 
@@ -337,6 +330,10 @@ export class CameraService {
     input: RegisterCameraInput,
     context?: { ip?: string; userAgent?: string }
   ): Promise<CameraInstance> {
+    if (input.audioEnabled === true) {
+      throw new ValidationError('Audio capture is disabled in V1 video-only camera transport');
+    }
+
     // 1. Verify user status and email verification
     const user = await prisma.user.findUnique({
       where: { id: userId }
@@ -475,6 +472,7 @@ export class CameraService {
         }
       }
 
+      const safeCustomMetadata = sanitizeCustomerMetadataInput(input.metadata);
       const camera = await tx.cameraInstance.create({
         data: {
           userId,
@@ -483,9 +481,9 @@ export class CameraService {
           status: CameraStatus.OFFLINE,
           resolution: input.resolution || '720p',
           fps: input.fps ?? 20,
-          audioEnabled: input.audioEnabled ?? false,
+          audioEnabled: false,
           lensFacing: input.lensFacing || 'BACK',
-          metadata: input.metadata ?? undefined
+          metadata: safeCustomMetadata
         }
       });
 
@@ -537,7 +535,7 @@ export class CameraService {
       return camera;
     }, { maxWait: 15000, timeout: 30000 });
 
-    return newCamera;
+    return sanitizeCameraMetadataForViewer(newCamera);
   }
 
   private static async safeLoadInstallationClaimsMap(
@@ -793,6 +791,87 @@ export class CameraService {
     };
   }
 
+  private static buildCameraConfigurationSummary(
+    rawCam: any,
+    params?: { isCredentialRevoked?: boolean; isHeartbeatStale?: boolean }
+  ) {
+    const rawMeta =
+      rawCam?.metadata && typeof rawCam.metadata === 'object'
+        ? (rawCam.metadata as Record<string, any>)
+        : {};
+    const configSync =
+      rawMeta?.configSync && typeof rawMeta.configSync === 'object'
+        ? (rawMeta.configSync as Record<string, any>)
+        : null;
+    const rawReported =
+      rawMeta?.reportedConfig && typeof rawMeta.reportedConfig === 'object'
+        ? (rawMeta.reportedConfig as Record<string, any>)
+        : null;
+    const hasDeviceReportedConfig = Boolean(
+      rawReported &&
+        (typeof rawReported.resolution === 'string' ||
+          typeof rawReported.fps === 'number' ||
+          typeof rawReported.lensFacing === 'string')
+    );
+
+    const rawStatus = String(rawCam?.status || CameraStatus.OFFLINE).toUpperCase();
+    let syncState: 'UNBOUND' | 'DEVICE_REVOKED' | 'DEVICE_UNAVAILABLE' | 'CONFIRMED_BY_DEVICE' | 'AWAITING_DEVICE_CONFIRMATION';
+    if (!rawCam?.deviceId) {
+      syncState = 'UNBOUND';
+    } else if (params?.isCredentialRevoked) {
+      syncState = 'DEVICE_REVOKED';
+    } else if (
+      rawStatus === CameraStatus.OFFLINE ||
+      rawStatus === CameraStatus.ERROR ||
+      params?.isHeartbeatStale
+    ) {
+      syncState = 'DEVICE_UNAVAILABLE';
+    } else if (hasDeviceReportedConfig) {
+      syncState = 'CONFIRMED_BY_DEVICE';
+    } else {
+      syncState = 'AWAITING_DEVICE_CONFIRMATION';
+    }
+
+    return {
+      saved: {
+        cameraName: rawCam?.cameraName ?? null,
+        resolution: rawCam?.resolution || '720p',
+        fps: typeof rawCam?.fps === 'number' ? rawCam.fps : 20,
+        lensFacing: String(rawCam?.lensFacing || 'BACK').toUpperCase(),
+        audioEnabled: false,
+        updatedAt: rawCam?.updatedAt ? new Date(rawCam.updatedAt).toISOString() : null
+      },
+      deviceReported: hasDeviceReportedConfig
+        ? {
+            resolution: typeof rawReported?.resolution === 'string' ? rawReported.resolution : null,
+            fps: typeof rawReported?.fps === 'number' ? rawReported.fps : null,
+            lensFacing: typeof rawReported?.lensFacing === 'string' ? rawReported.lensFacing : null,
+            reportedAt: typeof rawReported?.reportedAt === 'string' ? rawReported.reportedAt : null
+          }
+        : null,
+      hasDeviceReportedConfig,
+      capabilities: {
+        authoritative: false,
+        status: 'UNVERIFIED_REMOTE' as const,
+        source: 'NONE' as const,
+        supportedResolutions: null,
+        supportedFpsPresets: null,
+        supportedLenses: null,
+        audioCaptureSupported: false,
+        audioStatusReason:
+          'Audio capture pipeline is not implemented in Android CameraCaptureEngine or V1 WebRTC transport.'
+      },
+      syncState,
+      configurationAppliedToDevice: false,
+      configurationConfirmedByDevice: false,
+      pendingDeviceConfirmation: configSync
+        ? Boolean(configSync.pendingDeviceConfirmation)
+        : !hasDeviceReportedConfig,
+      lastRequestedAt: typeof configSync?.requestedAt === 'string' ? configSync.requestedAt : null,
+      hostConfigScope: 'DEVICE_LOCAL_SHARED' as const
+    };
+  }
+
   private static projectCameraForCustomer(params: {
     userId: string;
     rawCam: any;
@@ -949,6 +1028,10 @@ export class CameraService {
       pendingCommand: rawMeta.pendingCommand || null,
       lastCommandResolution: rawMeta.lastCommandResolution || null,
       overviewState,
+      configuration: this.buildCameraConfigurationSummary(rawCam, {
+        isCredentialRevoked,
+        isHeartbeatStale
+      }),
       monitoring: {
         heartbeatStatus: hb.heartbeatStatus,
         heartbeatAgeMs: hb.heartbeatAgeMs,
@@ -1182,7 +1265,8 @@ export class CameraService {
 
   /**
    * Updates supported camera configuration preferences.
-   * Validates values against technical boundaries and prevents mass-assignment of protected fields.
+   * Validates values against technical boundaries, prevents mass-assignment of protected fields,
+   * and acquires a transactional row lock without claiming Android device confirmation.
    */
   public static async updateCameraConfig(
     userId: string,
@@ -1191,80 +1275,139 @@ export class CameraService {
     context?: { ip?: string; userAgent?: string }
   ): Promise<{
     camera: CameraInstance;
+    configuration: ReturnType<typeof CameraService.buildCameraConfigurationSummary>;
     configurationAppliedToDevice: boolean;
+    configurationConfirmedByDevice: boolean;
     message: string;
   }> {
-    const existing = await prisma.cameraInstance.findUnique({
-      where: { id: cameraId }
-    });
-
-    if (!existing || existing.userId !== userId) {
-      throw new NotFoundError('Camera instance not found');
+    if (!input || typeof input !== 'object') {
+      throw new ValidationError('Camera configuration payload is required');
     }
 
-    // Build safe sanitized update data, strictly excluding status, userId, deviceId, etc.
-    const updateData: any = {};
+    const validatedFields: Record<string, any> = {};
 
     if (input.cameraName !== undefined) {
+      if (typeof input.cameraName !== 'string') {
+        throw new ValidationError('Camera name must be a string');
+      }
       const trimmed = input.cameraName.trim();
       if (trimmed.length < 1 || trimmed.length > 64) {
         throw new ValidationError('Camera name must be between 1 and 64 characters');
       }
-      updateData.cameraName = trimmed;
+      validatedFields.cameraName = trimmed;
     }
 
     if (input.resolution !== undefined) {
       const validResolutions = ['360p', '480p', '720p', '1080p'];
-      if (!validResolutions.includes(input.resolution)) {
+      if (typeof input.resolution !== 'string' || !validResolutions.includes(input.resolution)) {
         throw new ValidationError(`Invalid resolution. Allowed values: ${validResolutions.join(', ')}`);
       }
-      updateData.resolution = input.resolution;
+      validatedFields.resolution = input.resolution;
     }
 
     if (input.fps !== undefined) {
-      if (typeof input.fps !== 'number' || input.fps < 5 || input.fps > 30) {
+      if (typeof input.fps !== 'number' || !Number.isInteger(input.fps) || input.fps < 5 || input.fps > 30) {
         throw new ValidationError('FPS must be an integer between 5 and 30');
       }
-      updateData.fps = input.fps;
+      validatedFields.fps = input.fps;
     }
 
     if (input.audioEnabled !== undefined) {
-      updateData.audioEnabled = Boolean(input.audioEnabled);
+      if (input.audioEnabled === true) {
+        throw new ValidationError('Audio capture is disabled in V1 video-only camera transport');
+      }
+      validatedFields.audioEnabled = false;
     }
 
     if (input.lensFacing !== undefined) {
       const validLenses = ['BACK', 'FRONT'];
-      if (!validLenses.includes(input.lensFacing.toUpperCase())) {
+      if (typeof input.lensFacing !== 'string' || !validLenses.includes(input.lensFacing.toUpperCase())) {
         throw new ValidationError('lensFacing must be either BACK or FRONT');
       }
-      updateData.lensFacing = input.lensFacing.toUpperCase();
+      validatedFields.lensFacing = input.lensFacing.toUpperCase();
     }
 
-    if (input.metadata !== undefined) {
-      const existingMeta = (existing.metadata as Record<string, any>) || {};
-      updateData.metadata = { ...existingMeta, ...input.metadata };
+    const safeCustomPatch =
+      input.metadata !== undefined ? sanitizeCustomerMetadataInput(input.metadata) || {} : null;
+    const hasCustomMetaKeys = Boolean(safeCustomPatch && Object.keys(safeCustomPatch).length > 0);
+    const updatedFieldsList = Object.keys(validatedFields);
+    if (hasCustomMetaKeys) {
+      updatedFieldsList.push('metadata');
     }
 
-    const updatedCamera = await prisma.cameraInstance.update({
-      where: { id: cameraId },
-      data: updateData
-    });
+    if (updatedFieldsList.length === 0) {
+      throw new ValidationError('At least one valid editable camera setting must be provided');
+    }
 
-    await this.recordAuditEvent({
-      cameraInstanceId: cameraId,
-      userId,
-      eventType: CameraAuditEventType.CAMERA_CONFIG_UPDATED,
-      action: 'UPDATE_CONFIG',
-      result: 'SUCCESS',
-      ipAddress: context?.ip,
-      userAgent: context?.userAgent,
-      metadata: { updatedFields: Object.keys(updateData) }
-    });
+    const nowIso = new Date().toISOString();
+
+    const updatedCamera = await prisma.$transaction(
+      async (tx) => {
+        if (typeof (tx as any).$queryRaw === 'function') {
+          await (tx as any).$queryRaw`SELECT id FROM CameraInstance WHERE id = ${cameraId} FOR UPDATE`;
+        }
+
+        const existing = await tx.cameraInstance.findUnique({
+          where: { id: cameraId }
+        });
+
+        if (!existing || existing.userId !== userId) {
+          throw new NotFoundError('Camera instance not found');
+        }
+
+        const existingMeta =
+          existing.metadata && typeof existing.metadata === 'object'
+            ? { ...(existing.metadata as Record<string, any>) }
+            : {};
+
+        const nextMeta: Record<string, any> = {
+          ...existingMeta,
+          ...(safeCustomPatch || {}),
+          configSync: {
+            pendingDeviceConfirmation: true,
+            requestedAt: nowIso,
+            updatedFields: updatedFieldsList,
+            deviceConfirmed: false
+          }
+        };
+
+        const updateData: any = {
+          ...validatedFields,
+          metadata: nextMeta
+        };
+
+        const saved = await tx.cameraInstance.update({
+          where: { id: cameraId },
+          data: updateData
+        });
+
+        await this.recordAuditEventWithTx(tx, {
+          cameraInstanceId: cameraId,
+          userId,
+          eventType: CameraAuditEventType.CAMERA_CONFIG_UPDATED,
+          action: 'UPDATE_CONFIG',
+          result: 'SUCCESS',
+          ipAddress: context?.ip,
+          userAgent: context?.userAgent,
+          metadata: {
+            updatedFields: updatedFieldsList,
+            configurationAppliedToDevice: false
+          }
+        });
+
+        return saved;
+      },
+      { maxWait: 15000, timeout: 30000 }
+    );
+
+    const sanitizedCamera = sanitizeCameraMetadataForViewer(updatedCamera);
 
     return {
-      camera: updatedCamera,
+      camera: sanitizedCamera,
+      configuration: this.buildCameraConfigurationSummary(sanitizedCamera),
       configurationAppliedToDevice: false,
-      message: 'Camera configuration updated on control plane. Settings will sync to Android device upon next connection.'
+      configurationConfirmedByDevice: false,
+      message: 'Camera configuration saved on control plane. Android device has not confirmed applying these settings.'
     };
   }
 
@@ -1382,13 +1525,14 @@ export class CameraService {
       // If already active and no STOP command needs to be superseded, return current confirmed state idempotently
       if ((camera.status === CameraStatus.ONLINE || camera.status === CameraStatus.STREAMING) && pendingAction !== 'STOP') {
         const safeCam = sanitizeCameraMetadataForViewer(camera);
+        const cmdFields = extractCommandMetadataFields(safeCam.metadata);
         return {
           camera: safeCam,
           commandAccepted: true,
           stateConfirmedByDevice: true,
           idempotent: true,
-          pendingCommand: safeCam.metadata?.pendingCommand || null,
-          lastCommandResolution: safeCam.metadata?.lastCommandResolution || null,
+          pendingCommand: cmdFields.pendingCommand,
+          lastCommandResolution: cmdFields.lastCommandResolution,
           commandTimeoutMs,
           message: `Camera is already ${camera.status.toLowerCase()}.`
         };
@@ -1401,13 +1545,14 @@ export class CameraService {
         !isPendingTimedOut
       ) {
         const safeCam = sanitizeCameraMetadataForViewer(camera);
+        const cmdFields = extractCommandMetadataFields(safeCam.metadata);
         return {
           camera: safeCam,
           commandAccepted: true,
           stateConfirmedByDevice: false,
           idempotent: true,
-          pendingCommand: safeCam.metadata?.pendingCommand || null,
-          lastCommandResolution: safeCam.metadata?.lastCommandResolution || null,
+          pendingCommand: cmdFields.pendingCommand,
+          lastCommandResolution: cmdFields.lastCommandResolution,
           commandTimeoutMs,
           message: 'Camera start command is already in progress. Awaiting Android device capture confirmation.'
         };
@@ -1450,13 +1595,14 @@ export class CameraService {
       });
 
       const safeUpdated = sanitizeCameraMetadataForViewer(updated);
+      const updatedCmdFields = extractCommandMetadataFields(safeUpdated.metadata);
       return {
         camera: safeUpdated,
         commandAccepted: true,
         stateConfirmedByDevice: false,
         idempotent: false,
-        pendingCommand: safeUpdated.metadata?.pendingCommand || null,
-        lastCommandResolution: safeUpdated.metadata?.lastCommandResolution || null,
+        pendingCommand: updatedCmdFields.pendingCommand,
+        lastCommandResolution: updatedCmdFields.lastCommandResolution,
         commandTimeoutMs,
         message: 'Camera start command accepted. Awaiting Android device capture confirmation.'
       };
@@ -1504,13 +1650,14 @@ export class CameraService {
 
       if (camera.status === CameraStatus.OFFLINE && pending?.action !== 'START') {
         const safeCam = sanitizeCameraMetadataForViewer(camera);
+        const cmdFields = extractCommandMetadataFields(safeCam.metadata);
         return {
           camera: safeCam,
           commandAccepted: true,
           stateConfirmedByDevice: true,
           idempotent: true,
-          pendingCommand: safeCam.metadata?.pendingCommand || null,
-          lastCommandResolution: safeCam.metadata?.lastCommandResolution || null,
+          pendingCommand: cmdFields.pendingCommand,
+          lastCommandResolution: cmdFields.lastCommandResolution,
           commandTimeoutMs,
           message: 'Camera is already offline.'
         };
@@ -1526,13 +1673,14 @@ export class CameraService {
       // Check if an unexpired stop command is already pending confirmation
       if (pending?.action === 'STOP' && !isPendingTimedOut) {
         const safeCam = sanitizeCameraMetadataForViewer(camera);
+        const cmdFields = extractCommandMetadataFields(safeCam.metadata);
         return {
           camera: safeCam,
           commandAccepted: true,
           stateConfirmedByDevice: false,
           idempotent: true,
-          pendingCommand: safeCam.metadata?.pendingCommand || null,
-          lastCommandResolution: safeCam.metadata?.lastCommandResolution || null,
+          pendingCommand: cmdFields.pendingCommand,
+          lastCommandResolution: cmdFields.lastCommandResolution,
           commandTimeoutMs,
           message: 'Camera stop command is already pending confirmation from Android device.'
         };
@@ -1570,13 +1718,14 @@ export class CameraService {
       });
 
       const safeUpdated = sanitizeCameraMetadataForViewer(updated);
+      const updatedCmdFields = extractCommandMetadataFields(safeUpdated.metadata);
       return {
         camera: safeUpdated,
         commandAccepted: true,
         stateConfirmedByDevice: false,
         idempotent: false,
-        pendingCommand: safeUpdated.metadata?.pendingCommand || null,
-        lastCommandResolution: safeUpdated.metadata?.lastCommandResolution || null,
+        pendingCommand: updatedCmdFields.pendingCommand,
+        lastCommandResolution: updatedCmdFields.lastCommandResolution,
         commandTimeoutMs,
         message: 'Camera stop command accepted. Awaiting Android device confirmation.'
       };
@@ -1665,17 +1814,51 @@ export class CameraService {
     userId: string,
     cameraId: string,
     context?: { ip?: string; userAgent?: string }
-  ): Promise<{ success: boolean; unlinkedCameraId: string; message: string }> {
-    const camera = await prisma.cameraInstance.findUnique({
-      where: { id: cameraId }
-    });
+  ): Promise<{
+    success: boolean;
+    unlinkedCameraId: string;
+    revokedSessionCount: number;
+    message: string;
+  }> {
+    const now = new Date();
+    let revokedSessionCount = 0;
 
-    if (!camera || camera.userId !== userId) {
-      throw new NotFoundError('Camera instance not found');
-    }
-
-    // Atomic transaction: commit audit event and remove CameraInstance
+    // Atomic transaction with row lock: verify ownership, close active sessions, audit, then delete ONLY CameraInstance
     await prisma.$transaction(async (tx) => {
+      if (typeof (tx as any).$queryRaw === 'function') {
+        await (tx as any).$queryRaw`SELECT id FROM CameraInstance WHERE id = ${cameraId} FOR UPDATE`;
+      }
+
+      const camera = await tx.cameraInstance.findUnique({
+        where: { id: cameraId }
+      });
+
+      if (!camera || camera.userId !== userId) {
+        throw new NotFoundError('Camera instance not found');
+      }
+
+      if (typeof (tx as any).cameraStreamSession?.updateMany === 'function') {
+        const closedRes = await (tx as any).cameraStreamSession.updateMany({
+          where: {
+            cameraInstanceId: cameraId,
+            status: {
+              in: [
+                CameraStreamSessionStatus.INITIATED,
+                CameraStreamSessionStatus.NEGOTIATING,
+                CameraStreamSessionStatus.ACTIVE
+              ]
+            }
+          },
+          data: {
+            status: CameraStreamSessionStatus.REVOKED,
+            endedAt: now,
+            terminationReason: 'CAMERA_UNREGISTERED'
+          }
+        });
+        revokedSessionCount = typeof closedRes?.count === 'number' ? closedRes.count : 0;
+      }
+
+      const meta = (camera.metadata as Record<string, any>) || {};
       await this.recordAuditEventWithTx(tx, {
         cameraInstanceId: cameraId,
         userId,
@@ -1687,7 +1870,10 @@ export class CameraService {
         metadata: {
           unlinkedCameraId: cameraId,
           cameraName: camera.cameraName,
-          deviceId: camera.deviceId
+          deviceId: camera.deviceId,
+          previousStatus: camera.status,
+          hadPendingCommand: Boolean(meta.pendingCommand),
+          revokedSessionCount
         }
       });
 
@@ -1696,9 +1882,18 @@ export class CameraService {
       });
     });
 
+    try {
+      const sigMod = await import('./camera_signaling_service.js');
+      sigMod.defaultCameraSignalingService?.disconnectCameraSocket(
+        cameraId,
+        'Camera unregistered by owner'
+      );
+    } catch {}
+
     return {
       success: true,
       unlinkedCameraId: cameraId,
+      revokedSessionCount,
       message: 'Camera instance successfully unregistered.'
     };
   }
@@ -2061,6 +2256,14 @@ export class CameraService {
       const idStr = String(row.id || '');
       const sessionRef = idStr.length > 10 ? `${idStr.slice(0, 6)}...${idStr.slice(-4)}` : idStr;
 
+      const signalingAvailabilityState =
+        isTerminal || isExpired
+          ? 'TERMINAL_OR_EXPIRED'
+          : signalingConnected
+          ? 'CONNECTED_LOCAL'
+          : 'UNVERIFIED_OFF_INSTANCE';
+      const lastActivityAt = signalingConnected && runtime.lastHeartbeatAt ? runtime.lastHeartbeatAt : null;
+
       return {
         sessionId: idStr,
         sessionRef,
@@ -2070,8 +2273,12 @@ export class CameraService {
         dbStatus: row.status,
         effectiveState,
         signalingConnected,
+        signalingScope: 'LOCAL_PROCESS' as const,
+        signalingAvailabilityState,
         signalingConnectedAt: runtime.connectedAt,
         signalingLastHeartbeatAt: runtime.lastHeartbeatAt,
+        lastActivityAt,
+        mediaPlaybackVerified: false,
         transportType: row.transportType,
         protocol: row.protocol,
         startedAt: row.startedAt ? new Date(row.startedAt).toISOString() : null,
@@ -2100,9 +2307,9 @@ export class CameraService {
 
   /**
    * Explicitly revokes an active viewing session and its associated viewing token.
-   * Preserves historical terminal states (ENDED/TIMED_OUT/FAILED/REVOKED) truthfully instead of
-   * overwriting them into REVOKED, transitions expired sessions to TIMED_OUT, and severs only
-   * the targeted viewer signaling socket without halting Camera capture or other viewers.
+   * Uses a transactional row lock to prevent concurrent terminal overwrites, verifies ownership
+   * through the session's associated camera, preserves historical terminal states truthfully,
+   * transitions expired sessions to TIMED_OUT, and severs only the targeted viewer signaling socket.
    */
   public static async revokeViewingSession(
     userId: string,
@@ -2112,63 +2319,73 @@ export class CameraService {
   ): Promise<{
     success: boolean;
     sessionId: string;
+    cameraId: string;
     status: CameraStreamSessionStatus;
     alreadyRevoked: boolean;
     alreadyEnded: boolean;
     message: string;
   }> {
-    const session = await prisma.cameraStreamSession.findUnique({
-      where: { id: sessionId },
-      include: { cameraInstance: true }
-    });
-
-    if (
-      !session ||
-      (session.viewerUserId !== userId && session.cameraInstance?.userId !== userId) ||
-      (context?.expectedCameraId && session.cameraInstanceId !== context.expectedCameraId)
-    ) {
-      throw new NotFoundError('Stream session not found');
-    }
-
     const now = new Date();
-    const isExpired = Boolean(session.expiresAt && new Date(session.expiresAt).getTime() <= now.getTime());
+    const trimmedReason = typeof reason === 'string' && reason.trim() ? reason.trim().slice(0, 256) : 'REVOKED_BY_USER';
 
-    if (session.status === CameraStreamSessionStatus.REVOKED) {
-      try {
-        const { defaultCameraSignalingService } = await import('./camera_signaling_service.js');
-        defaultCameraSignalingService.notifySessionRevoked(sessionId, reason);
-      } catch {
-        // Best-effort cleanup of any leftover socket reference
+    const txOutcome = await prisma.$transaction(async (tx) => {
+      if (typeof (tx as any).$queryRaw === 'function') {
+        await (tx as any).$queryRaw`SELECT id FROM CameraStreamSession WHERE id = ${sessionId} FOR UPDATE`;
       }
-      return {
-        success: true,
-        sessionId,
-        status: CameraStreamSessionStatus.REVOKED,
-        alreadyRevoked: true,
-        alreadyEnded: false,
-        message: 'Viewing session was already revoked.'
-      };
-    }
 
-    if (
-      session.status === CameraStreamSessionStatus.ENDED ||
-      session.status === CameraStreamSessionStatus.FAILED ||
-      session.status === CameraStreamSessionStatus.TIMED_OUT
-    ) {
-      return {
-        success: true,
-        sessionId,
-        status: session.status,
-        alreadyRevoked: false,
-        alreadyEnded: true,
-        message: `Viewing session had already terminated with status ${session.status}.`
-      };
-    }
+      const session =
+        typeof (tx as any).cameraStreamSession?.findUnique === 'function'
+          ? await tx.cameraStreamSession.findUnique({
+              where: { id: sessionId },
+              include: { cameraInstance: true }
+            })
+          : await prisma.cameraStreamSession.findUnique({
+              where: { id: sessionId },
+              include: { cameraInstance: true }
+            });
 
-    const targetStatus = isExpired ? CameraStreamSessionStatus.TIMED_OUT : CameraStreamSessionStatus.REVOKED;
-    const effectiveReason = isExpired ? session.terminationReason || 'SESSION_EXPIRED' : reason;
+      if (
+        !session ||
+        (session.viewerUserId !== userId && session.cameraInstance?.userId !== userId) ||
+        (context?.expectedCameraId &&
+          (session.cameraInstanceId !== context.expectedCameraId || session.cameraInstance?.userId !== userId))
+      ) {
+        throw new NotFoundError('Stream session not found');
+      }
 
-    await prisma.$transaction(async (tx) => {
+      const isExpired = Boolean(session.expiresAt && new Date(session.expiresAt).getTime() <= now.getTime());
+
+      if (session.status === CameraStreamSessionStatus.REVOKED) {
+        return {
+          shouldNotifySocket: true,
+          socketReason: trimmedReason,
+          cameraId: session.cameraInstanceId,
+          status: CameraStreamSessionStatus.REVOKED,
+          alreadyRevoked: true,
+          alreadyEnded: false,
+          message: 'Viewing session was already revoked.'
+        };
+      }
+
+      if (
+        session.status === CameraStreamSessionStatus.ENDED ||
+        session.status === CameraStreamSessionStatus.FAILED ||
+        session.status === CameraStreamSessionStatus.TIMED_OUT
+      ) {
+        return {
+          shouldNotifySocket: false,
+          socketReason: trimmedReason,
+          cameraId: session.cameraInstanceId,
+          status: session.status,
+          alreadyRevoked: false,
+          alreadyEnded: true,
+          message: `Viewing session had already terminated with status ${session.status}.`
+        };
+      }
+
+      const targetStatus = isExpired ? CameraStreamSessionStatus.TIMED_OUT : CameraStreamSessionStatus.REVOKED;
+      const effectiveReason = isExpired ? session.terminationReason || 'SESSION_EXPIRED' : trimmedReason;
+
       await tx.cameraStreamSession.update({
         where: { id: sessionId },
         data: {
@@ -2190,24 +2407,37 @@ export class CameraService {
         userAgent: context?.userAgent,
         metadata: { sessionId, reason: effectiveReason, targetStatus }
       });
+
+      return {
+        shouldNotifySocket: true,
+        socketReason: effectiveReason,
+        cameraId: session.cameraInstanceId,
+        status: targetStatus,
+        alreadyRevoked: false,
+        alreadyEnded: isExpired,
+        message: isExpired
+          ? 'Viewing session had already expired and was marked TIMED_OUT.'
+          : 'Viewing session revoked.'
+      };
     });
 
-    try {
-      const { defaultCameraSignalingService } = await import('./camera_signaling_service.js');
-      defaultCameraSignalingService.notifySessionRevoked(sessionId, effectiveReason);
-    } catch {
-      // Best-effort live socket notification; DB revocation is already committed authoritatively
+    if (txOutcome.shouldNotifySocket) {
+      try {
+        const { defaultCameraSignalingService } = await import('./camera_signaling_service.js');
+        defaultCameraSignalingService.notifySessionRevoked(sessionId, txOutcome.socketReason);
+      } catch {
+        // Best-effort live socket notification; DB revocation is already committed authoritatively
+      }
     }
 
     return {
       success: true,
       sessionId,
-      status: targetStatus,
-      alreadyRevoked: false,
-      alreadyEnded: isExpired,
-      message: isExpired
-        ? 'Viewing session had already expired and was marked TIMED_OUT.'
-        : 'Viewing session revoked.'
+      cameraId: txOutcome.cameraId,
+      status: txOutcome.status,
+      alreadyRevoked: txOutcome.alreadyRevoked,
+      alreadyEnded: txOutcome.alreadyEnded,
+      message: txOutcome.message
     };
   }
 

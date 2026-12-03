@@ -93,3 +93,21 @@ export class SecurityAuditPersistenceError extends AppError {
   }
 }
 
+export class RecordingEntitlementError extends AppError {
+  constructor(
+    message = 'Cloud recording is not enabled for this account.',
+    errorCode = 'RECORDING_NOT_ENTITLED'
+  ) {
+    super(message, 403, errorCode);
+  }
+}
+
+export class RecordingQuotaExceededError extends AppError {
+  constructor(
+    message = 'Camera recording storage quota exceeded.',
+    errorCode = 'RECORDING_QUOTA_EXCEEDED'
+  ) {
+    super(message, 403, errorCode);
+  }
+}
+

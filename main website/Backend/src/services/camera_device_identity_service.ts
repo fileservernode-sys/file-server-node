@@ -2,6 +2,9 @@ import crypto from 'node:crypto';
 import {
   Device,
   CameraInstance,
+  CameraStatus,
+  CameraEndpointStatus,
+  CameraStreamSessionStatus,
   User,
   UserStatus,
   CameraAuditEventType
@@ -37,6 +40,83 @@ export function maskSafeIdentifier(value?: string | null): string | null {
     return trimmed.slice(0, 2) + '***';
   }
   return `${trimmed.slice(0, 4)}...${trimmed.slice(-4)}`;
+}
+
+const RESERVED_INTERNAL_CAMERA_METADATA_KEYS = new Set([
+  'pendingCommand',
+  'lastCommandResolution',
+  'pairingChallenge',
+  'pairingChallengeStatus',
+  'pairingChallengeToken',
+  'lastError',
+  'reconnectingSince',
+  'staleReason',
+  'connectionToken',
+  'signalingUrl',
+  'token',
+  'secret',
+  'password',
+  'reportedConfig',
+  'appliedConfig',
+  'hardwareCapabilities',
+  'configSync',
+  '__proto__',
+  'constructor',
+  'prototype'
+]);
+
+/**
+ * Strips reserved internal/command/secret metadata keys from customer-supplied metadata patches.
+ */
+export function sanitizeCustomerMetadataInput(
+  rawMeta?: Record<string, any> | null
+): Record<string, any> | undefined {
+  if (!rawMeta || typeof rawMeta !== 'object' || Array.isArray(rawMeta)) {
+    return undefined;
+  }
+  const clean: Record<string, any> = {};
+  for (const [k, v] of Object.entries(rawMeta)) {
+    if (Object.prototype.hasOwnProperty.call(rawMeta, k) && !RESERVED_INTERNAL_CAMERA_METADATA_KEYS.has(k)) {
+      clean[k] = v;
+    }
+  }
+  return clean;
+}
+
+/**
+ * Strips sensitive challenge hashes and connection secrets from CameraInstance metadata prior to returning to customer clients.
+ */
+export function sanitizeCameraMetadataRecord<T extends Record<string, any>>(camera: T): T {
+  if (!camera || !camera.metadata || typeof camera.metadata !== 'object') {
+    return camera;
+  }
+
+  const rawMeta = camera.metadata as Record<string, any>;
+  const {
+    pairingChallenge,
+    pairingChallengeToken: _pct,
+    connectionToken: _ct,
+    signalingUrl: _su,
+    token: _tok,
+    secret: _sec,
+    password: _pwd,
+    ...safeRest
+  } = rawMeta;
+
+  const sanitizedMeta: Record<string, any> = {
+    ...safeRest
+  };
+  if (pairingChallenge && typeof pairingChallenge === 'object') {
+    sanitizedMeta.pairingChallengeStatus = {
+      pending: Boolean(pairingChallenge.challengeHash),
+      expiresAt: pairingChallenge.expiresAt || null
+    };
+  }
+
+  return {
+    ...camera,
+    metadata: sanitizedMeta
+  };
 }
 
 export type DeviceCameraEligibilityStatus =
@@ -783,17 +863,84 @@ export class CameraDeviceIdentityService {
       throw new ForbiddenError(eligibility.eligibilityReason, errorCode);
     }
 
-    // 5. Update CameraInstance with deviceId
+    // 5. Atomically update CameraInstance binding with row lock and reset stale state if switching devices
+    let disconnectSocketsAfterCommit = false;
+    const now = new Date();
     const updated = await prisma.$transaction(async (tx) => {
-      const cam = await tx.cameraInstance.update({
-        where: { id: camera.id },
-        data: {
-          deviceId: targetDevice!.id
+      if (typeof (tx as any).$queryRaw === 'function') {
+        await (tx as any).$queryRaw`SELECT id FROM CameraInstance WHERE id = ${input.cameraId} FOR UPDATE`;
+      }
+
+      const lockedCam = await tx.cameraInstance.findUnique({
+        where: { id: input.cameraId }
+      });
+      if (!lockedCam || lockedCam.userId !== input.userId) {
+        throw new NotFoundError('Camera instance not found');
+      }
+
+      const switchingDevices = Boolean(lockedCam.deviceId && lockedCam.deviceId !== targetDevice!.id);
+      const existingMeta = (lockedCam.metadata as Record<string, any>) || {};
+      const updatedMeta = { ...existingMeta };
+      const camUpdateData: Record<string, any> = {
+        deviceId: targetDevice!.id
+      };
+
+      if (switchingDevices) {
+        disconnectSocketsAfterCommit = true;
+        if (updatedMeta.pendingCommand && typeof updatedMeta.pendingCommand === 'object') {
+          updatedMeta.lastCommandResolution = {
+            ...updatedMeta.pendingCommand,
+            status: 'CANCELLED_ON_REBIND',
+            resolvedAt: now.toISOString(),
+            resultingStatus: CameraStatus.OFFLINE
+          };
+          delete updatedMeta.pendingCommand;
         }
+        delete updatedMeta.reconnectingSince;
+        delete updatedMeta.staleReason;
+        camUpdateData.metadata = updatedMeta;
+        if (lockedCam.status !== CameraStatus.OFFLINE) {
+          camUpdateData.status = CameraStatus.OFFLINE;
+          camUpdateData.stoppedAt = now;
+        }
+
+        if (typeof (tx as any).cameraEndpoint?.updateMany === 'function') {
+          await (tx as any).cameraEndpoint.updateMany({
+            where: {
+              cameraInstanceId: lockedCam.id,
+              status: { in: [CameraEndpointStatus.READY, CameraEndpointStatus.CONNECTED] }
+            },
+            data: { status: CameraEndpointStatus.INACTIVE, disconnectedAt: now }
+          });
+        }
+        if (typeof (tx as any).cameraStreamSession?.updateMany === 'function') {
+          await (tx as any).cameraStreamSession.updateMany({
+            where: {
+              cameraInstanceId: lockedCam.id,
+              status: {
+                in: [
+                  CameraStreamSessionStatus.INITIATED,
+                  CameraStreamSessionStatus.NEGOTIATING,
+                  CameraStreamSessionStatus.ACTIVE
+                ]
+              }
+            },
+            data: {
+              status: CameraStreamSessionStatus.REVOKED,
+              endedAt: now,
+              terminationReason: 'CAMERA_DEVICE_REASSOCIATED'
+            }
+          });
+        }
+      }
+
+      const cam = await tx.cameraInstance.update({
+        where: { id: lockedCam.id },
+        data: camUpdateData
       });
 
       await CameraService.recordAuditEventWithTx(tx, {
-        cameraInstanceId: camera.id,
+        cameraInstanceId: lockedCam.id,
         userId: input.userId,
         eventType: CameraAuditEventType.CAMERA_CONFIG_UPDATED,
         action: 'CAMERA_DEVICE_ASSOCIATED',
@@ -803,44 +950,113 @@ export class CameraDeviceIdentityService {
         metadata: {
           deviceId: targetDevice!.id,
           deviceName: targetDevice!.deviceName,
-          previousDeviceId: camera.deviceId
+          previousDeviceId: lockedCam.deviceId,
+          switchingDevices
         }
       });
 
       return cam;
     });
 
-    return updated;
+    if (disconnectSocketsAfterCommit) {
+      try {
+        const sigMod = await import('./camera_signaling_service.js');
+        sigMod.defaultCameraSignalingService?.disconnectCameraSocket(
+          input.cameraId,
+          'Camera rebound to a different Android host device'
+        );
+      } catch {}
+    }
+
+    return sanitizeCameraMetadataRecord(updated);
   }
 
   /**
    * Dissociates a CameraInstance from its Device (deviceId = null).
-   * Preserves CameraInstance, Device, and any Storage ServerInstance.
+   * Safely resets active camera lifecycle/endpoints/pending commands/viewer sessions for ONLY this camera,
+   * while preserving CameraInstance, Device, InstallationClaim, other cameras, and Storage ServerInstances.
    */
   public static async dissociateCameraFromDevice(
     userId: string,
     cameraId: string,
     context?: { ip?: string; userAgent?: string }
   ): Promise<CameraInstance> {
-    const camera = await prisma.cameraInstance.findUnique({
-      where: { id: cameraId }
-    });
-
-    if (!camera || camera.userId !== userId) {
-      throw new NotFoundError('Camera instance not found');
-    }
-
-    if (!camera.deviceId) {
-      return camera; // Already dissociated
-    }
-
-    const previousDeviceId = camera.deviceId;
+    const now = new Date();
+    let hadDevice = false;
 
     const updated = await prisma.$transaction(async (tx) => {
+      if (typeof (tx as any).$queryRaw === 'function') {
+        await (tx as any).$queryRaw`SELECT id FROM CameraInstance WHERE id = ${cameraId} FOR UPDATE`;
+      }
+
+      const camera = await tx.cameraInstance.findUnique({
+        where: { id: cameraId }
+      });
+
+      if (!camera || camera.userId !== userId) {
+        throw new NotFoundError('Camera instance not found');
+      }
+
+      if (!camera.deviceId) {
+        return camera;
+      }
+      hadDevice = true;
+
+      const previousDeviceId = camera.deviceId;
+      const existingMeta = (camera.metadata as Record<string, any>) || {};
+      const updatedMeta = { ...existingMeta };
+      const hadPendingCommand = Boolean(updatedMeta.pendingCommand);
+
+      if (updatedMeta.pendingCommand && typeof updatedMeta.pendingCommand === 'object') {
+        updatedMeta.lastCommandResolution = {
+          ...updatedMeta.pendingCommand,
+          status: 'CANCELLED_ON_UNLINK',
+          resolvedAt: now.toISOString(),
+          resultingStatus: CameraStatus.OFFLINE
+        };
+        delete updatedMeta.pendingCommand;
+      }
+      delete updatedMeta.reconnectingSince;
+      delete updatedMeta.staleReason;
+
+      let revokedSessionCount = 0;
+      if (typeof (tx as any).cameraEndpoint?.updateMany === 'function') {
+        await (tx as any).cameraEndpoint.updateMany({
+          where: {
+            cameraInstanceId: cameraId,
+            status: { in: [CameraEndpointStatus.READY, CameraEndpointStatus.CONNECTED] }
+          },
+          data: { status: CameraEndpointStatus.INACTIVE, disconnectedAt: now }
+        });
+      }
+      if (typeof (tx as any).cameraStreamSession?.updateMany === 'function') {
+        const resSessions = await (tx as any).cameraStreamSession.updateMany({
+          where: {
+            cameraInstanceId: cameraId,
+            status: {
+              in: [
+                CameraStreamSessionStatus.INITIATED,
+                CameraStreamSessionStatus.NEGOTIATING,
+                CameraStreamSessionStatus.ACTIVE
+              ]
+            }
+          },
+          data: {
+            status: CameraStreamSessionStatus.REVOKED,
+            endedAt: now,
+            terminationReason: 'CAMERA_DEVICE_UNLINKED'
+          }
+        });
+        revokedSessionCount = typeof resSessions?.count === 'number' ? resSessions.count : 0;
+      }
+
       const cam = await tx.cameraInstance.update({
         where: { id: cameraId },
         data: {
-          deviceId: null
+          deviceId: null,
+          status: CameraStatus.OFFLINE,
+          ...(camera.status !== CameraStatus.OFFLINE ? { stoppedAt: now } : {}),
+          metadata: updatedMeta
         }
       });
 
@@ -853,14 +1069,27 @@ export class CameraDeviceIdentityService {
         ipAddress: context?.ip,
         userAgent: context?.userAgent,
         metadata: {
-          dissociatedDeviceId: previousDeviceId
+          dissociatedDeviceId: previousDeviceId,
+          previousStatus: camera.status,
+          hadPendingCommand,
+          revokedSessionCount
         }
       });
 
       return cam;
     });
 
-    return updated;
+    if (hadDevice) {
+      try {
+        const sigMod = await import('./camera_signaling_service.js');
+        sigMod.defaultCameraSignalingService?.disconnectCameraSocket(
+          cameraId,
+          'Android device dissociated from camera'
+        );
+      } catch {}
+    }
+
+    return sanitizeCameraMetadataRecord(updated);
   }
 
   /**

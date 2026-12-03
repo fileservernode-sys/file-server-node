@@ -45,14 +45,26 @@ const consumePairingChallengeSchema = z.object({
   appVersion: z.string().optional()
 });
 
-const updateCameraConfigSchema = z.object({
-  cameraName: z.string().trim().min(1, 'Camera name cannot be empty').max(64, 'Camera name must be 64 characters or fewer').optional(),
-  resolution: z.enum(['360p', '480p', '720p', '1080p']).optional(),
-  fps: z.number().int().min(5).max(30).optional(),
-  audioEnabled: z.boolean().optional(),
-  lensFacing: z.enum(['BACK', 'FRONT', 'back', 'front']).optional().transform(v => v ? v.toUpperCase() : undefined),
-  metadata: z.record(z.any()).optional()
-});
+const updateCameraConfigSchema = z
+  .object({
+    cameraName: z.string().trim().min(1, 'Camera name cannot be empty').max(64, 'Camera name must be 64 characters or fewer').optional(),
+    resolution: z.enum(['360p', '480p', '720p', '1080p']).optional(),
+    fps: z.number().int().min(5).max(30).optional(),
+    audioEnabled: z.boolean().optional(),
+    lensFacing: z.enum(['BACK', 'FRONT', 'back', 'front']).optional().transform(v => v ? v.toUpperCase() : undefined),
+    metadata: z.record(z.any()).optional()
+  })
+  .strict()
+  .refine(
+    data =>
+      data.cameraName !== undefined ||
+      data.resolution !== undefined ||
+      data.fps !== undefined ||
+      data.audioEnabled !== undefined ||
+      data.lensFacing !== undefined ||
+      data.metadata !== undefined,
+    { message: 'At least one editable camera setting must be provided' }
+  );
 
 const cameraIdParamSchema = z.object({
   cameraId: z
@@ -108,8 +120,10 @@ const usageQuerySchema = z.object({
   page: z.coerce.number().int().min(1).optional()
 });
 
+const safeIdRegex = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
+
 const listSessionsQuerySchema = z.object({
-  cameraId: z.string().min(1).max(128).optional(),
+  cameraId: z.string().trim().min(1).max(128).regex(safeIdRegex, 'Valid cameraId is required').optional(),
   status: z.nativeEnum(CameraStreamSessionStatus).optional(),
   includeInactive: z.enum(['true', 'false']).optional(),
   limit: z.coerce.number().int().min(1).max(50).optional(),
@@ -833,8 +847,8 @@ export async function cameraRoutes(app: FastifyInstance): Promise<void> {
       const user = await getAuthUser(request);
       const params = z
         .object({
-          cameraId: z.string().min(1),
-          sessionId: z.string().min(1)
+          cameraId: z.string().trim().min(1).max(128).regex(safeIdRegex, 'Valid cameraId is required'),
+          sessionId: z.string().trim().min(1).max(128).regex(safeIdRegex, 'Valid sessionId is required')
         })
         .safeParse(request.params);
 

@@ -47,6 +47,9 @@ export interface CameraEntitlements {
   maxCameras: number;
   liveStreamingEnabled: boolean;
   recordingEnabled: boolean;
+  recordingStorageBytes: number;
+  recordingRetentionDays: number;
+  maxRecordingCameras: number;
   subscriptionId: string | null;
   source: 'PRODUCT_SLOT' | 'FREE_DEFAULT' | 'NONE';
 }
@@ -99,9 +102,78 @@ export const DEFAULT_FREE_CAMERA_ENTITLEMENTS: CameraEntitlements = Object.freez
   maxCameras: 0,
   liveStreamingEnabled: false,
   recordingEnabled: false,
+  recordingStorageBytes: 0,
+  recordingRetentionDays: 0,
+  maxRecordingCameras: 0,
   subscriptionId: null,
   source: 'NONE'
 });
+
+/**
+ * Authoritative Camera & Recording entitlement definitions (Phase 24.2).
+ * Separated from Storage seeding so legacy Storage catalog invariants remain unchanged
+ * and no unapproved Camera commercial plans or quotas are auto-seeded.
+ */
+export const CAMERA_RECORDING_ENTITLEMENT_DEFINITIONS: ReadonlyArray<{
+  code: EntitlementCode;
+  name: string;
+  description: string;
+  valueType: EntitlementValueType;
+}> = [
+  {
+    code: 'MAX_CAMERAS' as EntitlementCode,
+    name: 'Maximum Registered Cameras',
+    description: 'Maximum number of Camera instances allowed per account.',
+    valueType: 'INTEGER' as EntitlementValueType
+  },
+  {
+    code: 'CAMERA_STREAMING' as EntitlementCode,
+    name: 'Camera Live WebRTC Streaming',
+    description: 'Enables remote WebRTC live video viewing sessions for registered cameras.',
+    valueType: 'BOOLEAN' as EntitlementValueType
+  },
+  {
+    code: 'CAMERA_RECORDING' as EntitlementCode,
+    name: 'Camera Cloud Recording',
+    description: 'Enables cloud camera recording entitlements when explicitly configured on a Camera plan.',
+    valueType: 'BOOLEAN' as EntitlementValueType
+  },
+  {
+    code: 'CAMERA_RECORDING_STORAGE_BYTES' as EntitlementCode,
+    name: 'Camera Recording Storage Quota Bytes',
+    description: 'Maximum cloud recording storage byte allocation across the account.',
+    valueType: 'BIGINT' as EntitlementValueType
+  },
+  {
+    code: 'CAMERA_RECORDING_RETENTION_DAYS' as EntitlementCode,
+    name: 'Camera Recording Retention Window (Days)',
+    description: 'Maximum retention duration in days permitted for cloud camera recordings.',
+    valueType: 'INTEGER' as EntitlementValueType
+  },
+  {
+    code: 'CAMERA_MAX_RECORDING_CAMERAS' as EntitlementCode,
+    name: 'Maximum Recording-Enabled Cameras',
+    description: 'Maximum number of cameras allowed to record to cloud storage simultaneously.',
+    valueType: 'INTEGER' as EntitlementValueType
+  }
+];
+
+function toSafeNonNegativeNumber(bigVal?: bigint | number | null, intVal?: number | null): number {
+  if (bigVal !== null && bigVal !== undefined) {
+    try {
+      const asBigInt = typeof bigVal === 'bigint' ? bigVal : BigInt(Math.trunc(Number(bigVal)));
+      if (asBigInt <= 0n) return 0;
+      const maxSafe = BigInt(Number.MAX_SAFE_INTEGER);
+      return Number(asBigInt > maxSafe ? maxSafe : asBigInt);
+    } catch {
+      return 0;
+    }
+  }
+  if (intVal !== null && intVal !== undefined && Number.isFinite(Number(intVal))) {
+    return Math.max(0, Math.trunc(Number(intVal)));
+  }
+  return 0;
+}
 
 // Transitional registry for testing accounts before persistent state is established
 const testUserPlanRegistry = new Map<string, string>();
@@ -117,7 +189,10 @@ export function buildFreeMultiProductEntitlements(userId = ''): MultiProductReso
       PRIORITY_RELAY: false,
       MAX_CAMERAS: 0,
       CAMERA_STREAMING: false,
-      CAMERA_RECORDING: false
+      CAMERA_RECORDING: false,
+      CAMERA_RECORDING_STORAGE_BYTES: 0,
+      CAMERA_RECORDING_RETENTION_DAYS: 0,
+      CAMERA_MAX_RECORDING_CAMERAS: 0
     },
     userId,
     resolvedAt: new Date(),
@@ -237,6 +312,33 @@ export class EntitlementService {
 
     if (logger) {
       logger.info('Authoritative entitlement catalog successfully initialized');
+    }
+  }
+
+  /**
+   * Idempotently seeds Camera & Recording EntitlementDefinition rows only.
+   * Explicitly does NOT assign allocations or invent Camera commercial plans/prices.
+   */
+  static async seedCameraEntitlementDefinitions(logger?: FastifyBaseLogger): Promise<void> {
+    for (const def of CAMERA_RECORDING_ENTITLEMENT_DEFINITIONS) {
+      await prisma.entitlementDefinition.upsert({
+        where: { code: def.code },
+        update: {
+          name: def.name,
+          description: def.description,
+          valueType: def.valueType
+        },
+        create: {
+          code: def.code,
+          name: def.name,
+          description: def.description,
+          valueType: def.valueType
+        }
+      });
+    }
+
+    if (logger) {
+      logger.info('Camera and recording entitlement definitions initialized (no plan allocations created)');
     }
   }
 
@@ -568,6 +670,9 @@ export class EntitlementService {
     let maxCameras = 0;
     let liveStreamingEnabled = false;
     let recordingEnabled = false;
+    let recordingStorageBytes = 0;
+    let recordingRetentionDays = 0;
+    let maxRecordingCameras = 0;
     let cameraPlanCode = 'NONE';
     let cameraStatus = BillingStatus.FREE;
     let cameraSubId: string | null = null;
@@ -581,6 +686,9 @@ export class EntitlementService {
         let candidateCamQuota = 0;
         let candidateLiveStream = false;
         let candidateRecording = false;
+        let candidateRecordingStorageBytes = 0;
+        let candidateRecordingRetentionDays = 0;
+        let candidateMaxRecordingCameras = 0;
 
         if (p.entitlements) {
           for (const ent of p.entitlements) {
@@ -591,23 +699,49 @@ export class EntitlementService {
               candidateLiveStream = candidateLiveStream || ent.boolValue;
             } else if (code === 'CAMERA_RECORDING' && ent.boolValue != null) {
               candidateRecording = candidateRecording || ent.boolValue;
+            } else if (code === 'CAMERA_RECORDING_STORAGE_BYTES') {
+              candidateRecordingStorageBytes = Math.max(
+                candidateRecordingStorageBytes,
+                toSafeNonNegativeNumber(ent.bigIntValue, ent.intValue)
+              );
+            } else if (code === 'CAMERA_RECORDING_RETENTION_DAYS' && ent.intValue != null) {
+              candidateRecordingRetentionDays = Math.max(
+                candidateRecordingRetentionDays,
+                Math.max(0, Math.trunc(ent.intValue))
+              );
+            } else if (code === 'CAMERA_MAX_RECORDING_CAMERAS' && ent.intValue != null) {
+              candidateMaxRecordingCameras = Math.max(
+                candidateMaxRecordingCameras,
+                Math.max(0, Math.trunc(ent.intValue))
+              );
             }
           }
         }
 
         // Authoritative: Camera entitlements MUST come strictly from configured PlanEntitlement data.
         // Storage serverLimit must NEVER be interpreted as a Camera limit, and unapproved commercial
-        // defaults must never be invented. If unconfigured, quota remains strictly 0.
+        // defaults must never be invented. Recording quotas fail closed if CAMERA_RECORDING is false.
 
         maxCameras = Math.max(maxCameras, candidateCamQuota);
         liveStreamingEnabled = liveStreamingEnabled || candidateLiveStream;
         recordingEnabled = recordingEnabled || candidateRecording;
+        if (candidateRecording) {
+          recordingStorageBytes = Math.max(recordingStorageBytes, candidateRecordingStorageBytes);
+          recordingRetentionDays = Math.max(recordingRetentionDays, candidateRecordingRetentionDays);
+          maxRecordingCameras = Math.max(maxRecordingCameras, candidateMaxRecordingCameras);
+        }
 
         cameraPlanCode = p.code;
         cameraStatus = sub.status;
         cameraSubId = sub.id;
         cameraSource = 'PRODUCT_SLOT';
       }
+    }
+
+    if (!recordingEnabled) {
+      recordingStorageBytes = 0;
+      recordingRetentionDays = 0;
+      maxRecordingCameras = 0;
     }
 
     const cameraEntitlements: CameraEntitlements = {
@@ -617,6 +751,9 @@ export class EntitlementService {
       maxCameras,
       liveStreamingEnabled,
       recordingEnabled,
+      recordingStorageBytes,
+      recordingRetentionDays,
+      maxRecordingCameras,
       subscriptionId: cameraSubId,
       source: cameraSource
     };
@@ -641,7 +778,10 @@ export class EntitlementService {
         PRIORITY_RELAY: storageEntitlements.priorityRelay,
         MAX_CAMERAS: cameraEntitlements.maxCameras,
         CAMERA_STREAMING: cameraEntitlements.liveStreamingEnabled,
-        CAMERA_RECORDING: cameraEntitlements.recordingEnabled
+        CAMERA_RECORDING: cameraEntitlements.recordingEnabled,
+        CAMERA_RECORDING_STORAGE_BYTES: cameraEntitlements.recordingStorageBytes,
+        CAMERA_RECORDING_RETENTION_DAYS: cameraEntitlements.recordingRetentionDays,
+        CAMERA_MAX_RECORDING_CAMERAS: cameraEntitlements.maxRecordingCameras
       },
       userId,
       resolvedAt: new Date(),

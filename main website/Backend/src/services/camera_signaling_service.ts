@@ -756,6 +756,63 @@ export class CameraSignalingService {
     }
   }
 
+  /**
+   * Immediately severs in-process signaling sockets bound to a single camera when it is
+   * unregistered or dissociated from its device. Other cameras remain completely untouched.
+   */
+  public disconnectCameraSocket(cameraId: string, reason = 'Camera unlinked or removed'): number {
+    let closedCount = 0;
+
+    for (const [sessionId, viewerConn] of Array.from(this.viewerConnections.entries())) {
+      if (viewerConn.cameraId !== cameraId) continue;
+      viewerConn.isClosed = true;
+      viewerConn.isEvicted = true;
+      this.viewerConnections.delete(sessionId);
+      this.sessionNegotiationState.delete(sessionId);
+      this.socketToAuthConn.delete(viewerConn.socket);
+      this.releaseViewerSlot(viewerConn.connectionId);
+      this.sendJsonSafe(viewerConn.socket, {
+        version: CAMERA_SIGNALING_PROTOCOL_VERSION,
+        type: 'SESSION_TERMINATE',
+        cameraId,
+        sessionId,
+        revoked: true,
+        reason
+      });
+      try {
+        viewerConn.socket.close(4403, reason);
+      } catch {}
+      closedCount++;
+    }
+
+    for (const [connId, slotRef] of Array.from(this.socketSlotReservation.entries())) {
+      if (slotRef.cameraId !== cameraId) continue;
+      this.releaseViewerSlot(connId);
+      const pending = this.pendingSockets.get(connId);
+      if (pending && !pending.isClosed) {
+        pending.isClosed = true;
+        try {
+          pending.socket.close(4403, reason);
+        } catch {}
+        closedCount++;
+      }
+    }
+
+    const camConn = this.cameraConnections.get(cameraId);
+    if (camConn) {
+      camConn.isClosed = true;
+      camConn.isEvicted = true;
+      this.cameraConnections.delete(cameraId);
+      this.socketToAuthConn.delete(camConn.socket);
+      try {
+        camConn.socket.close(4403, reason);
+      } catch {}
+      closedCount++;
+    }
+
+    return closedCount;
+  }
+
   private extractNormalizedPath(rawUrl?: string): string {
     if (!rawUrl) return '/';
     try {
@@ -2198,7 +2255,7 @@ export class CameraSignalingService {
     return conn.rateMessageCount <= this.cfg.rateLimitPerMin;
   }
 
-  private countLiveViewersForCamera(cameraId: string): number {
+  public countLiveViewersForCamera(cameraId: string): number {
     let count = 0;
     for (const viewerConn of this.viewerConnections.values()) {
       if (viewerConn.cameraId === cameraId && !viewerConn.isClosed && !viewerConn.isEvicted) {

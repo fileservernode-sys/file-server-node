@@ -32,7 +32,16 @@ export const WEBRTC_AND_CAMERA_KEY_PATTERNS: readonly RegExp[] = [
   /sessiontokenhash/i,
   /credentialhash/i,
   /devicecredential/i,
-  /turnsharedsecret/i
+  /turnsharedsecret/i,
+  /presignedurl/i,
+  /signedurl/i,
+  /uploadurl/i,
+  /downloadurl/i,
+  /playbackurl/i,
+  /objectkey/i,
+  /dekenvelopeciphertext/i,
+  /accesskeyid/i,
+  /secretaccesskey/i
 ];
 
 /**
@@ -80,9 +89,12 @@ export function scrubSensitiveEmbeddedStrings(input: string): string {
     .replace(/(x-api-key:\s*)[^\r\n ]+/gi, '$1[REDACTED_KEY]')
     .replace(/((?:set-)?cookie:\s*)[^\r\n]+/gi, '$1[REDACTED]')
     .replace(/(authorization:\s*)[^\r\n]+/gi, '$1[REDACTED]')
-    // URL query secrets & camera tokens
+    // HTTP & AWS SigV4 / Storage headers
+    .replace(/(x-amz-server-side-encryption-customer-key:\s*)[^\r\n]+/gi, '$1[REDACTED_KEY]')
+    .replace(/(AWS4-HMAC-SHA256\s+)[^\r\n]+/gi, '$1[REDACTED_SIGV4_AUTH]')
+    // URL query secrets, camera tokens, and presigned storage parameters
     .replace(
-      /([?&](?:token|accessToken|sessionToken|authToken|connectionToken|viewingToken|pairingChallengeToken|deviceCredential|secret|key|apiKey|password|otp|csrf|signature)=)[^&\s]+/gi,
+      /([?&](?:token|accessToken|sessionToken|authToken|connectionToken|viewingToken|pairingChallengeToken|deviceCredential|secret|key|apiKey|password|otp|csrf|signature|X-Amz-Signature|X-Amz-Credential|X-Amz-Security-Token|X-Amz-SignedHeaders|AWSAccessKeyId|GoogleAccessId)=)[^&\s]+/gi,
       '$1[REDACTED_URL_TOKEN]'
     )
     // Database / scheme credentials

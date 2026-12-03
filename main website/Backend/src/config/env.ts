@@ -1,6 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
+import {
+  recordingStorageEnvFields,
+  validateRecordingStorageSettings
+} from './recording_storage_config.js';
 
 // Load .env file into process.env if present
 const envPath = path.resolve(process.cwd(), '.env');
@@ -296,6 +300,7 @@ export const envSchema = z.object({
   TURN_RELAY_MIN_PORT: z.coerce.number().int().min(1024).max(65535).default(49152),
   TURN_RELAY_MAX_PORT: z.coerce.number().int().min(1024).max(65535).default(65535),
   TURN_CREDENTIAL_TTL_SECONDS: z.coerce.number().int().min(60).max(3600).default(600),
+  ...recordingStorageEnvFields,
   EMAIL_TRACKING_CLEANUP_DRY_RUN: z.preprocess(
     (val) => (val === undefined ? false : val === 'true' || val === true),
     z.boolean()
@@ -337,6 +342,14 @@ export const envSchema = z.object({
         message: `TURN_PUBLIC_HOSTS is mandatory when TURN_ENABLED=true in ${val.NODE_ENV}.`
       });
     }
+  }
+
+  for (const issue of validateRecordingStorageSettings(val)) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: issue.path as Array<string | number>,
+      message: issue.message
+    });
   }
 });
 

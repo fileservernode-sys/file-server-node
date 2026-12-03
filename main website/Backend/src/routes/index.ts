@@ -30,6 +30,7 @@ import { adminCamerasRoutes } from './admin/cameras.js';
 import { emailWebhookRoutes } from './email-webhooks.js';
 import { youmPanelRoutes } from './youm_panel.js';
 import { cameraRoutes } from './camera.js';
+import { recordingUploadRoutes } from './recording_uploads.js';
 import { pushTokenRoutes, preferenceRoutes, notificationRoutes } from '../notifications/index.js';
 import { createSuccessResponse } from '../schemas/response.js';
 
@@ -75,6 +76,7 @@ export async function apiV1Routes(app: FastifyInstance): Promise<void> {
   await app.register(emailWebhookRoutes);
   await app.register(youmPanelRoutes);
   await app.register(cameraRoutes);
+  await app.register(recordingUploadRoutes);
   await app.register(pushTokenRoutes);
   await app.register(preferenceRoutes);
   await app.register(notificationRoutes);

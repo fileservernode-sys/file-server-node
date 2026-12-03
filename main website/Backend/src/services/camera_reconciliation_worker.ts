@@ -23,6 +23,7 @@ import os from 'node:os';
 import { config } from '../config/env.js';
 import { ValidationError } from '../errors/app-error.js';
 import { appLogger, sanitizeLogString } from '../observability/logger.js';
+import { scrubSensitiveEmbeddedStrings } from '../observability/redaction_patterns.js';
 import { metricsCollector } from '../observability/metrics.js';
 import { errorIngestionService } from './error_ingestion_service.js';
 import {
@@ -115,7 +116,7 @@ export function sanitizeWorkerErrorMessage(err: unknown): string {
       ? err
       : String(err ?? 'Unknown error');
 
-  const scrubbed = raw
+  const scrubbed = scrubSensitiveEmbeddedStrings(raw)
     .replace(/mysql:\/\/[^@\s]+@[^\s/]+/gi, 'mysql://***:***@***')
     .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, 'Bearer [REDACTED]')
     .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]+)?\b/g, '[REDACTED_JWT]')

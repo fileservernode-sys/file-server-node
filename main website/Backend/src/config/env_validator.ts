@@ -188,8 +188,8 @@ export function validateEnvironment(configOverride?: Record<string, any>): EnvVa
     (typeof cfg.TURN_SHARED_SECRET === 'string' && cfg.TURN_SHARED_SECRET.trim().length > 0) ||
     (typeof cfg.TURN_REALM === 'string' && cfg.TURN_REALM.trim().length > 0) ||
     (typeof cfg.TURN_PUBLIC_HOSTS === 'string' && cfg.TURN_PUBLIC_HOSTS.trim().length > 0) ||
-    cfg.TURN_TLS_ENABLED === true ||
-    cfg.TURN_TLS_ENABLED === 'true'
+    (cfg as Record<string, unknown>).TURN_TLS_ENABLED === true ||
+    (cfg as Record<string, unknown>).TURN_TLS_ENABLED === 'true'
   );
   const turnValidation = validateTurnConfiguration(cfg);
   if (hasExplicitTurnInputs) {
