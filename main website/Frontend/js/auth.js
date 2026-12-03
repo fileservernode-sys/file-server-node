@@ -418,13 +418,28 @@ async function apiRequestInternal(endpoint, method = 'GET', body = null, isRetry
     options.body = typeof body === 'string' ? body : JSON.stringify(body);
   }
 
-  const candidates = [
-    window.API_BASE_URL,
-    getCalculatedApiBase(),
-    'https://api.zdexcloud.com/api/v1',
-    '/api/v1',
-    'http://localhost:4000/api/v1'
-  ].filter((url, index, self) => url && self.indexOf(url) === index);
+  const isLocalOrigin =
+    typeof window !== 'undefined' &&
+    (!window.location ||
+      !window.location.hostname ||
+      window.location.hostname === 'localhost' ||
+      window.location.hostname === '127.0.0.1' ||
+      window.location.protocol === 'file:');
+
+  const candidates = (isLocalOrigin
+    ? [
+        typeof window !== 'undefined' ? window.API_BASE_URL : null,
+        getCalculatedApiBase(),
+        '/api/v1',
+        'http://localhost:4000/api/v1'
+      ]
+    : [
+        typeof window !== 'undefined' ? window.API_BASE_URL : null,
+        getCalculatedApiBase(),
+        'https://api.zdexcloud.com/api/v1',
+        '/api/v1'
+      ]
+  ).filter((url, index, self) => url && self.indexOf(url) === index);
 
   for (let i = 0; i < candidates.length; i++) {
     const base = candidates[i];
@@ -444,15 +459,21 @@ async function apiRequestInternal(endpoint, method = 'GET', body = null, isRetry
     }
     try {
       const res = await fetch(`${base}${endpoint}`, options);
-      if (res.status === 404 && i < candidates.length - 1) {
-        continue;
-      }
 
       let json = {};
+      let parsedJson = false;
       try {
         json = await res.json();
+        parsedJson = Boolean(json && typeof json === 'object');
       } catch {
         json = { success: res.ok };
+      }
+
+      // Retry only non-API 404s on idempotent reads (e.g. static dev server lacking /api/v1 proxy).
+      // Never swallow authoritative JSON 404s (e.g. anti-enumeration NotFoundError) or resend mutations.
+      const isApiJsonNotFound = Boolean(parsedJson && json && json.error && typeof json.error.code === 'string');
+      if (res.status === 404 && !isStateChanging && !isApiJsonNotFound && i < candidates.length - 1) {
+        continue;
       }
 
       // Capture fresh CSRF token if returned by server

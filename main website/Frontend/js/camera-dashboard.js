@@ -200,13 +200,45 @@
     return status === 'ONLINE' || status === 'STREAMING' || status === 'RECONNECTING' || status === 'CONNECTING';
   }
 
-  function filterCamerasList(cameras, filterStatus, searchQuery) {
+  function summarizeMultiCameraTopology(cameras) {
+    var list = Array.isArray(cameras) ? cameras : [];
+    var deviceShareCounts = {};
+    var boundCount = 0;
+    var unboundCount = 0;
+    for (var i = 0; i < list.length; i += 1) {
+      var cam = list[i];
+      if (!cam) continue;
+      if (cam.deviceId) {
+        boundCount += 1;
+        deviceShareCounts[cam.deviceId] = (deviceShareCounts[cam.deviceId] || 0) + 1;
+      } else {
+        unboundCount += 1;
+      }
+    }
+    return {
+      deviceShareCounts: deviceShareCounts,
+      boundCount: boundCount,
+      unboundCount: unboundCount,
+      uniqueHostCount: Object.keys(deviceShareCounts).length
+    };
+  }
+
+  function filterCamerasList(cameras, filterStatus, searchQuery, deviceFilter) {
     var list = Array.isArray(cameras) ? cameras.slice() : [];
     var filter = safeTrim(filterStatus || 'ALL').toUpperCase();
     var query = safeTrim(searchQuery || '').toLowerCase();
+    var devFilter = safeTrim(deviceFilter || 'ALL');
 
     return list.filter(function (camera) {
       if (!camera) return false;
+
+      if (devFilter && devFilter.toUpperCase() !== 'ALL') {
+        if (devFilter.toUpperCase() === 'UNBOUND') {
+          if (camera.deviceId) return false;
+        } else if (camera.deviceId !== devFilter) {
+          return false;
+        }
+      }
 
       if (filter && filter !== 'ALL') {
         var camStatus = String(camera.status || 'OFFLINE').toUpperCase();
@@ -226,6 +258,7 @@
         var haystack = [
           camera.cameraName || '',
           camera.id || '',
+          camera.deviceId || '',
           camera.resolution || '',
           camera.lensFacing || '',
           camera.device && camera.device.deviceName ? camera.device.deviceName : ''
@@ -1923,8 +1956,17 @@
       totalCount: 0,
       cameraLoadError: '',
       filterStatus: 'ALL',
+      filterDevice: 'ALL',
+      cameraPage: 1,
+      cameraLimit: 50,
+      cameraHasMore: false,
       searchQuery: '',
       actionInFlight: {},
+      registerInFlight: false,
+      pairingActionInFlight: false,
+      pairingOpGen: 0,
+      deleteInFlight: false,
+      deleteOpGen: 0,
       openMenuCameraId: null,
       selectedFocusCameraId: selectFocusedCameraFromSearch(
         typeof d.search === 'string'
@@ -1965,6 +2007,9 @@
       },
       deleteTargetCameraId: null,
       settingsCameraId: null,
+      settingsInFlight: false,
+      settingsOpGen: 0,
+      settingsAbortController: null,
       commandTarget: null,
       commandUiByCameraId: {},
       commandOpGenByCameraId: {},
@@ -1999,6 +2044,11 @@
       },
       revokeSessionTarget: null,
       revokingSessionId: null,
+      sessionsOpGen: 0,
+      sessionsMutationSeq: 0,
+      sessionsAbortController: null,
+      revokeOpGen: 0,
+      revokeAbortController: null,
       usageState: {
         loading: false,
         data: null,
@@ -2260,6 +2310,11 @@
       var selectedCardClass = state.selectedFocusCameraId && state.selectedFocusCameraId === camera.id
         ? ' camera-card--selected'
         : '';
+      var topology = summarizeMultiCameraTopology(state.cameras);
+      var sharedCount = camera.deviceId ? (topology.deviceShareCounts[camera.deviceId] || 1) : 0;
+      var sharedHostHtml = sharedCount > 1
+        ? '<div class="camera-shared-host-note">Shares Android host (' + escapeHtml(maskSafeRef(camera.deviceId)) + ') with ' + String(sharedCount - 1) + ' other camera(s)</div>'
+        : (camera.deviceId ? '<div class="camera-shared-host-note">Host Ref: ' + escapeHtml(maskSafeRef(camera.deviceId)) + '</div>' : '');
 
       return (
         '<article class="camera-card' + selectedCardClass + '" data-camera-card-id="' + escapeHtml(camera.id) + '">' +
@@ -2276,6 +2331,7 @@
                   '<h3 class="camera-card-title">' + escapeHtml(overview.cameraName) + '</h3>' +
                   '<div class="camera-card-device-meta">' +
                     '<span class="camera-card-device-name">' + escapeHtml(deviceName) + (overview.deviceSubLabel ? ' (' + escapeHtml(overview.deviceSubLabel) + ')' : '') + '</span>' +
+                    sharedHostHtml +
                   '</div>' +
                 '</div>' +
               '</div>' +
@@ -2371,12 +2427,37 @@
       );
     }
 
+    function renderCameraPaginationBar() {
+      var bar = el('camera-inventory-pagination');
+      if (!bar) return;
+      var total = typeof state.totalCount === 'number' ? Math.max(state.totalCount, state.cameras.length) : state.cameras.length;
+      var showBar = total > state.cameras.length || state.cameraPage > 1 || state.cameraHasMore;
+      bar.hidden = !showBar;
+      var sumEl = el('camera-inventory-summary-text');
+      var indEl = el('cameras-page-indicator');
+      var prevBtn = el('btn-cameras-prev');
+      var nextBtn = el('btn-cameras-next');
+      if (sumEl) {
+        sumEl.textContent = 'Showing ' + state.cameras.length + ' of ' + total + ' registered camera(s)';
+      }
+      if (indEl) {
+        indEl.textContent = 'Page ' + String(state.cameraPage || 1);
+      }
+      if (prevBtn) {
+        prevBtn.disabled = state.loading || (state.cameraPage || 1) <= 1;
+      }
+      if (nextBtn) {
+        nextBtn.disabled = state.loading || !state.cameraHasMore;
+      }
+    }
+
     function renderGrid() {
       var grid = el('camera-grid');
       if (!grid) return;
 
       updateSummaryCards();
       renderFilterCounts();
+      renderCameraPaginationBar();
 
       if (state.loading) {
         grid.innerHTML =
@@ -2397,7 +2478,7 @@
         return;
       }
 
-      var filtered = filterCamerasList(state.cameras, state.filterStatus, state.searchQuery);
+      var filtered = filterCamerasList(state.cameras, state.filterStatus, state.searchQuery, state.filterDevice);
       var summary = computeDashboardSummary(state.cameras, state.entitlements, state.totalCount);
 
       if (state.cameras.length === 0) {
@@ -3068,25 +3149,25 @@
 
         return (
           '<tr data-device-row-id="' + escapeHtml(dev.id) + '">' +
-            '<td>' +
+            '<td data-label="Android Device">' +
               '<strong>' + escapeHtml(dev.deviceName) + '</strong>' +
               '<div class="camera-id-mono">' + escapeHtml(dev.platformLabel) + '</div>' +
               '<div class="camera-id-mono">Ref: ' + escapeHtml(dev.safeIdentifier) + '</div>' +
             '</td>' +
-            '<td>' +
+            '<td data-label="Ownership &amp; Registration">' +
               '<div><span class="camera-state-badge ' + escapeHtml(regTone) + '">' + escapeHtml(dev.registrationStatus) + '</span></div>' +
               '<div class="camera-id-mono" style="margin-top: 4px;">Owner Verified</div>' +
             '</td>' +
-            '<td>' +
+            '<td data-label="Connection &amp; Last Seen">' +
               '<div><span class="camera-state-badge ' + escapeHtml(connTone) + '">' + escapeHtml(dev.connectionState + ' | ' + dev.deviceStatus) + '</span></div>' +
               '<div class="camera-id-mono" style="margin-top: 4px;">Last seen: ' + escapeHtml(dev.lastSeenText) + '</div>' +
             '</td>' +
-            '<td>' + assocHtml + storageNote + '</td>' +
-            '<td>' +
+            '<td data-label="Camera Association">' + assocHtml + storageNote + '</td>' +
+            '<td data-label="Camera Eligibility">' +
               '<div><span class="camera-state-badge ' + escapeHtml(dev.eligibilityBadge.toneClass) + '">' + escapeHtml(dev.eligibilityBadge.label) + '</span></div>' +
-              '<div style="font-size: 11px; color: var(--color-text-secondary); margin-top: 4px; max-width: 260px; line-height: 1.4;">' + escapeHtml(dev.eligibilityReason) + '</div>' +
+              '<div class="camera-table-eligibility-note" style="font-size: 11px; color: var(--color-text-secondary); margin-top: 4px; max-width: 260px; line-height: 1.4;">' + escapeHtml(dev.eligibilityReason) + '</div>' +
             '</td>' +
-            '<td>' + actionHtml + '</td>' +
+            '<td data-label="Action" class="camera-table-action-cell">' + actionHtml + '</td>' +
           '</tr>'
         );
       }).join('');
@@ -3173,7 +3254,10 @@
       }
       var res;
       try {
-        res = await cameraApi.listCameras({ limit: 50 }, activeSignal ? { signal: activeSignal } : undefined);
+        res = await cameraApi.listCameras(
+          { limit: state.cameraLimit, page: state.cameraPage },
+          activeSignal ? { signal: activeSignal } : undefined
+        );
       } catch (err) {
         var isErrAborted = Boolean(err && err.name === 'AbortError');
         res = {
@@ -3213,6 +3297,10 @@
         state.cameraLoadError = '';
         state.cameras = Array.isArray(payload.cameras) ? payload.cameras : [];
         state.totalCount = typeof payload.totalCount === 'number' ? payload.totalCount : state.cameras.length;
+        state.cameraHasMore = Boolean(payload.hasMore);
+        if (typeof payload.page === 'number' && payload.page >= 1) {
+          state.cameraPage = payload.page;
+        }
         if (payload.entitlements) {
           state.entitlements = payload.entitlements;
         }
@@ -3220,6 +3308,7 @@
           state.monitorState.lastSyncedAt = new Date().toISOString();
           state.monitorState.consecutiveFailures = 0;
         }
+        populateHostFilterSelect();
         populateCameraFilterSelects();
         renderGrid();
         renderDevicesPanel();
@@ -3248,6 +3337,41 @@
       }
       renderGrid();
       return { ok: false, fatal: isFatal, status: statusCode, code: errCode };
+    }
+
+    function populateHostFilterSelect() {
+      var sel = el('camera-device-filter');
+      if (!sel || !doc) return;
+      var currentVal = state.filterDevice || 'ALL';
+      sel.innerHTML = '';
+
+      var allOpt = doc.createElement('option');
+      allOpt.value = 'ALL';
+      allOpt.textContent = 'All Android Hosts';
+      sel.appendChild(allOpt);
+
+      var unboundOpt = doc.createElement('option');
+      unboundOpt.value = 'UNBOUND';
+      unboundOpt.textContent = 'Unbound Slots';
+      if (currentVal === 'UNBOUND') unboundOpt.selected = true;
+      sel.appendChild(unboundOpt);
+
+      var seenHosts = {};
+      for (var i = 0; i < state.cameras.length; i += 1) {
+        var cam = state.cameras[i];
+        if (!cam || !cam.deviceId || seenHosts[cam.deviceId]) continue;
+        seenHosts[cam.deviceId] = true;
+        var opt = doc.createElement('option');
+        opt.value = cam.deviceId;
+        var hostName = cam.device && cam.device.deviceName ? cam.device.deviceName : 'Android Device';
+        opt.textContent = hostName + ' (' + maskSafeRef(cam.deviceId) + ')';
+        if (currentVal === cam.deviceId) opt.selected = true;
+        sel.appendChild(opt);
+      }
+
+      if (currentVal !== 'ALL' && currentVal !== 'UNBOUND' && !seenHosts[currentVal]) {
+        state.filterDevice = 'ALL';
+      }
     }
 
     function populateCameraFilterSelects() {
@@ -3316,38 +3440,80 @@
       populateDeviceSelect(el('register-camera-device'), targetDeviceId);
       modal.hidden = false;
       refreshDevices(true).then(function () {
-        populateDeviceSelect(el('register-camera-device'), targetDeviceId);
+        if (!state.disposed && modal && !modal.hidden) {
+          populateDeviceSelect(el('register-camera-device'), targetDeviceId);
+        }
       });
     }
 
     function closeRegisterModal() {
       var modal = el('camera-register-modal');
       if (modal) modal.hidden = true;
+      var form = el('camera-register-form');
+      var submitBtn = form && form.querySelector ? form.querySelector('[type="submit"]') : null;
+      if (submitBtn) submitBtn.disabled = false;
+    }
+
+    function abortSettingsRequest() {
+      if (state.settingsAbortController && typeof state.settingsAbortController.abort === 'function') {
+        try { state.settingsAbortController.abort(); } catch (_) {}
+      }
+      state.settingsAbortController = null;
+      state.settingsInFlight = false;
     }
 
     function openSettingsModal(cameraId) {
       var camera = findCameraById(cameraId);
       var modal = el('camera-settings-modal');
       if (!camera || !modal) return;
+      state.settingsOpGen += 1;
+      abortSettingsRequest();
       state.settingsCameraId = cameraId;
       var nameInput = el('settings-camera-name');
       var resSelect = el('settings-camera-resolution');
       var fpsInput = el('settings-camera-fps');
       var lensSelect = el('settings-camera-lens');
+      var truthNote = el('camera-settings-truth-note');
       var errBox = el('camera-settings-error');
+      var submitBtn = el('btn-submit-camera-settings');
 
       if (nameInput) nameInput.value = camera.cameraName || '';
       if (resSelect) resSelect.value = camera.resolution || '720p';
-      if (fpsInput) fpsInput.value = String(camera.fps || 15);
+      if (fpsInput) fpsInput.value = String(typeof camera.fps === 'number' ? camera.fps : 15);
       if (lensSelect) lensSelect.value = camera.lensFacing || 'BACK';
-      if (errBox) errBox.hidden = true;
+      if (truthNote) {
+        var devNote = !camera.deviceId
+          ? 'Unbound camera slot: updates save control-plane preferences only until linked to an Android host.'
+          : 'Control-plane preferences only: Android verifies Camera2 HAL capabilities locally and has not confirmed these settings remotely. V1 transport is video-only (audio disabled).';
+        truthNote.textContent = devNote;
+      }
+      if (errBox) {
+        errBox.hidden = true;
+        errBox.textContent = '';
+      }
+      if (submitBtn) {
+        submitBtn.disabled = false;
+        submitBtn.textContent = 'Save Settings';
+      }
 
       modal.hidden = false;
     }
 
     function closeSettingsModal() {
       var modal = el('camera-settings-modal');
+      state.settingsOpGen += 1;
+      abortSettingsRequest();
       state.settingsCameraId = null;
+      var errBox = el('camera-settings-error');
+      if (errBox) {
+        errBox.hidden = true;
+        errBox.textContent = '';
+      }
+      var submitBtn = el('btn-submit-camera-settings');
+      if (submitBtn) {
+        submitBtn.disabled = false;
+        submitBtn.textContent = 'Save Settings';
+      }
       if (modal) modal.hidden = true;
     }
 
@@ -3370,15 +3536,29 @@
       if (panel) panel.hidden = true;
     }
 
+    function hideDissociateConfirmPanel() {
+      var confirmPanel = el('pairing-dissociate-confirm');
+      if (confirmPanel) confirmPanel.hidden = true;
+      var confirmBtn = el('btn-confirm-dissociate-device');
+      if (confirmBtn) {
+        confirmBtn.disabled = false;
+        confirmBtn.textContent = 'Confirm Unlink Host';
+      }
+    }
+
     function openPairingModal(cameraId) {
       var camera = findCameraById(cameraId);
       var modal = el('camera-pairing-modal');
       if (!camera || !modal) return;
       scrubPairingState();
+      hideDissociateConfirmPanel();
+      state.pairingOpGen += 1;
+      var myPairingGen = state.pairingOpGen;
       state.pairingState.cameraId = cameraId;
 
       var titleEl = el('pairing-modal-camera-name');
       var boundEl = el('pairing-current-device');
+      var assocBtn = el('btn-pairing-associate');
       var dissociateBtn = el('btn-pairing-dissociate');
       var statusBanner = el('pairing-status-banner');
       var errBox = el('pairing-error-box');
@@ -3386,13 +3566,19 @@
         errBox.hidden = true;
         errBox.textContent = '';
       }
-      if (titleEl) titleEl.textContent = camera.cameraName || camera.id;
+      if (titleEl) {
+        titleEl.textContent = (camera.cameraName || camera.id) + ' (' + maskSafeRef(camera.id) + ')';
+      }
       if (boundEl) {
         boundEl.textContent = camera.device && camera.device.deviceName
-          ? camera.device.deviceName + ' (' + (camera.device.status || 'ACTIVE') + ')'
-          : (camera.deviceId || 'Not bound to any Android host');
+          ? camera.device.deviceName + ' (' + (camera.device.status || 'ACTIVE') + ' | ' + maskSafeRef(camera.deviceId) + ')'
+          : (camera.deviceId ? maskSafeRef(camera.deviceId) : 'Not bound to any Android host');
       }
-      if (dissociateBtn) dissociateBtn.hidden = !camera.deviceId;
+      if (assocBtn) assocBtn.disabled = Boolean(state.pairingActionInFlight);
+      if (dissociateBtn) {
+        dissociateBtn.hidden = !camera.deviceId;
+        dissociateBtn.disabled = Boolean(state.pairingActionInFlight);
+      }
       if (statusBanner) {
         var challengeMeta = camera.metadata && camera.metadata.pairingChallengeStatus
           ? camera.metadata.pairingChallengeStatus
@@ -3417,6 +3603,9 @@
       populateDeviceSelect(el('pairing-associate-device-select'), camera.deviceId || '');
       modal.hidden = false;
       refreshDevices(true).then(function () {
+        if (state.disposed || myPairingGen !== state.pairingOpGen || state.pairingState.cameraId !== cameraId || modal.hidden) {
+          return;
+        }
         populateDeviceSelect(el('pairing-associate-device-select'), camera.deviceId || '');
       });
     }
@@ -3433,6 +3622,8 @@
 
     function closePairingModal() {
       scrubPairingState();
+      hideDissociateConfirmPanel();
+      state.pairingOpGen += 1;
       state.pairingState.cameraId = null;
       var modal = el('camera-pairing-modal');
       if (modal) modal.hidden = true;
@@ -3442,44 +3633,87 @@
       var camera = findCameraById(cameraId);
       var modal = el('camera-delete-modal');
       if (!camera || !modal) return;
+      state.deleteOpGen += 1;
       state.deleteTargetCameraId = cameraId;
       var expected = (camera.cameraName || '') + ' DELETE';
       var nameEl = el('delete-camera-name');
       var phraseEl = el('delete-camera-expected-phrase');
       var inputEl = el('delete-camera-confirm-input');
       var submitBtn = el('btn-confirm-delete-camera');
+      var noteEl = el('delete-camera-consequence-note');
       var errBox = el('camera-delete-error');
 
-      if (nameEl) nameEl.textContent = camera.cameraName || camera.id;
+      if (nameEl) nameEl.textContent = (camera.cameraName || camera.id) + ' (' + maskSafeRef(camera.id) + ')';
       if (phraseEl) phraseEl.textContent = expected;
-      if (inputEl) inputEl.value = '';
-      if (submitBtn) submitBtn.disabled = true;
+      if (inputEl) {
+        inputEl.value = '';
+        inputEl.disabled = false;
+      }
+      if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.textContent = 'Unregister Camera';
+      }
+      if (noteEl) {
+        var rawStat = String(camera.status || 'OFFLINE').toUpperCase();
+        var pendingAct = extractPendingCommandLabel(camera.pendingCommand);
+        var topology = summarizeMultiCameraTopology(state.cameras);
+        var sharedHosts = camera.deviceId ? (topology.deviceShareCounts[camera.deviceId] || 1) : 0;
+        var notes = ['Removing this camera permanently revokes its active viewing tokens and deletes only this CameraInstance entry.'];
+        if (rawStat !== 'OFFLINE' || pendingAct) {
+          notes.push('Active state (' + rawStat + (pendingAct ? ', pending ' + pendingAct : '') + ') and live viewers on this camera will terminate immediately.');
+        }
+        if (sharedHosts > 1) {
+          notes.push(String(sharedHosts - 1) + ' other camera entry/entries bound to the same Android device remain untouched.');
+        }
+        notes.push('Your Android Device record, installation claim, and Storage servers remain completely unaffected.');
+        noteEl.textContent = notes.join(' ');
+      }
       if (errBox) errBox.hidden = true;
       modal.hidden = false;
     }
 
     function closeDeleteModal() {
       var modal = el('camera-delete-modal');
+      state.deleteOpGen += 1;
       state.deleteTargetCameraId = null;
+      var inputEl = el('delete-camera-confirm-input');
+      if (inputEl) {
+        inputEl.value = '';
+        inputEl.disabled = false;
+      }
+      var submitBtn = el('btn-confirm-delete-camera');
+      if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.textContent = 'Unregister Camera';
+      }
       if (modal) modal.hidden = true;
     }
 
     async function handleRegisterSubmit(ev) {
-      ev.preventDefault();
-      if (!cameraApi) return;
+      if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
+      if (!cameraApi || state.disposed || state.registerInFlight) return { ok: false };
       var nameVal = safeTrim(el('register-camera-name') ? el('register-camera-name').value : '');
       var resVal = el('register-camera-resolution') ? el('register-camera-resolution').value : '720p';
       var fpsVal = Number(el('register-camera-fps') ? el('register-camera-fps').value : 15);
       var lensVal = el('register-camera-lens') ? el('register-camera-lens').value : 'BACK';
       var devVal = el('register-camera-device') ? safeTrim(el('register-camera-device').value) : '';
       var errBox = el('camera-register-error');
+      var form = el('camera-register-form');
+      var submitBtn = form && form.querySelector ? form.querySelector('[type="submit"]') : null;
 
       if (!nameVal) {
         if (errBox) {
           errBox.textContent = 'Enter a camera name before registering.';
           errBox.hidden = false;
         }
-        return;
+        return { ok: false };
+      }
+
+      state.registerInFlight = true;
+      if (submitBtn) submitBtn.disabled = true;
+      if (errBox) {
+        errBox.hidden = true;
+        errBox.textContent = '';
       }
 
       var payload = {
@@ -3490,12 +3724,20 @@
       };
       if (devVal) payload.deviceId = devVal;
 
-      var res = await cameraApi.registerCamera(payload);
+      var res;
+      try {
+        res = await cameraApi.registerCamera(payload);
+      } finally {
+        state.registerInFlight = false;
+        if (submitBtn) submitBtn.disabled = false;
+      }
+      if (state.disposed) return { ok: false };
+
       if (res && res.ok && res.data && res.data.success) {
         closeRegisterModal();
         showToast('Camera registered successfully.', 'success');
         await Promise.all([refreshCameras(true), refreshDevices(true)]);
-        return;
+        return { ok: true, data: res.data.data };
       }
 
       var err = cameraApi.normalizeCameraError(res, 'VALIDATION_ERROR');
@@ -3503,39 +3745,107 @@
         errBox.textContent = err.message;
         errBox.hidden = false;
       }
+      return { ok: false, code: err.code, message: err.message };
     }
 
     async function handleSettingsSubmit(ev) {
-      ev.preventDefault();
-      if (!cameraApi || !state.settingsCameraId) return;
+      if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
+      if (!cameraApi || !state.settingsCameraId || state.settingsInFlight || state.disposed) {
+        return { ok: false, reason: 'busy_or_unready' };
+      }
       var cameraId = state.settingsCameraId;
       var errBox = el('camera-settings-error');
-      var patch = {
+      var submitBtn = el('btn-submit-camera-settings');
+      var rawInput = {
         cameraName: safeTrim(el('settings-camera-name') ? el('settings-camera-name').value : ''),
         resolution: el('settings-camera-resolution') ? el('settings-camera-resolution').value : '720p',
         fps: Number(el('settings-camera-fps') ? el('settings-camera-fps').value : 15),
         lensFacing: el('settings-camera-lens') ? el('settings-camera-lens').value : 'BACK'
       };
 
-      var res = await cameraApi.updateCameraConfig(cameraId, patch);
+      if (typeof cameraApi.validateCameraConfigForm === 'function') {
+        var check = cameraApi.validateCameraConfigForm(rawInput);
+        if (!check.valid) {
+          var firstErr = check.errors.cameraName || check.errors.resolution || check.errors.fps || check.errors.lensFacing || check.errors.form || 'Invalid camera configuration.';
+          if (errBox) {
+            errBox.textContent = firstErr;
+            errBox.hidden = false;
+          }
+          return { ok: false, reason: 'validation_error', errors: check.errors };
+        }
+      }
+
+      state.settingsOpGen += 1;
+      var mySettingsGen = state.settingsOpGen;
+      var ac = typeof AbortController === 'function' ? new AbortController() : null;
+      state.settingsAbortController = ac;
+      state.settingsInFlight = true;
+      if (errBox) {
+        errBox.hidden = true;
+        errBox.textContent = '';
+      }
+      if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.textContent = 'Saving...';
+      }
+
+      var res;
+      try {
+        res = await cameraApi.updateCameraConfig(
+          cameraId,
+          rawInput,
+          ac ? { signal: ac.signal } : undefined
+        );
+      } catch (caught) {
+        res = {
+          ok: false,
+          aborted: Boolean(caught && caught.name === 'AbortError'),
+          status: 0,
+          data: { success: false, error: { code: caught && caught.name === 'AbortError' ? 'REQUEST_ABORTED' : 'NETWORK_ERROR', message: caught && caught.message ? caught.message : 'Network error updating settings.' } }
+        };
+      } finally {
+        if (state.settingsOpGen === mySettingsGen) {
+          state.settingsInFlight = false;
+          state.settingsAbortController = null;
+        }
+      }
+
+      if (state.disposed || mySettingsGen !== state.settingsOpGen || state.settingsCameraId !== cameraId) {
+        return { ok: false, stale: true };
+      }
+
+      if (res && res.aborted) {
+        if (submitBtn) {
+          submitBtn.disabled = false;
+          submitBtn.textContent = 'Save Settings';
+        }
+        return { ok: false, aborted: true };
+      }
+
       if (res && res.ok && res.data && res.data.success) {
         closeSettingsModal();
-        var applied = res.data.data && res.data.data.configurationAppliedToDevice;
+        var dataPayload = res.data.data || {};
+        var confirmed = dataPayload.configurationAppliedToDevice === true && dataPayload.configurationConfirmedByDevice === true;
         showToast(
-          applied
-            ? 'Camera settings saved and applied to device.'
-            : 'Camera settings saved. Changes will apply when the Android camera is active.',
+          confirmed
+            ? 'Camera settings saved and confirmed by Android device.'
+            : 'Camera settings saved on control plane. Android has not confirmed applying these settings.',
           'success'
         );
         await refreshCameras(true);
-        return;
+        return { ok: true, data: dataPayload };
       }
 
       var err = cameraApi.normalizeCameraError(res, 'VALIDATION_ERROR');
+      if (submitBtn) {
+        submitBtn.disabled = false;
+        submitBtn.textContent = 'Save Settings';
+      }
       if (errBox) {
         errBox.textContent = err.message;
         errBox.hidden = false;
       }
+      return { ok: false, code: err.code, message: err.message };
     }
 
     function abortCameraCommandRequest(cameraId) {
@@ -3840,7 +4150,12 @@
     }
 
     async function handleAssociateDevice() {
-      if (!cameraApi || !state.pairingState.cameraId) return;
+      if (!cameraApi || state.disposed || !state.pairingState.cameraId || state.pairingActionInFlight) {
+        return { ok: false };
+      }
+      var targetCamId = state.pairingState.cameraId;
+      var targetCam = findCameraById(targetCamId);
+      var myGen = state.pairingOpGen;
       var errBox = el('pairing-error-box');
       if (errBox) {
         errBox.hidden = true;
@@ -3855,64 +4170,197 @@
           errBox.hidden = false;
         }
         showToast(msg, 'error');
-        return;
+        return { ok: false };
       }
-      var res = await cameraApi.associateDevice(state.pairingState.cameraId, { deviceId: deviceId });
+
+      var assocBtn = el('btn-pairing-associate');
+      var dissocBtn = el('btn-pairing-dissociate');
+      state.pairingActionInFlight = true;
+      if (assocBtn) assocBtn.disabled = true;
+      if (dissocBtn) dissocBtn.disabled = true;
+
+      var res;
+      try {
+        res = await cameraApi.associateDevice(targetCamId, { deviceId: deviceId });
+      } finally {
+        state.pairingActionInFlight = false;
+        if (assocBtn) assocBtn.disabled = false;
+        if (dissocBtn) dissocBtn.disabled = false;
+      }
+      if (state.disposed) return { ok: false, stale: true };
+
       if (res && res.ok && res.data && res.data.success) {
+        var switchingHost = Boolean(targetCam && targetCam.deviceId && targetCam.deviceId !== deviceId);
+        if (switchingHost) {
+          abortCameraCommandRequest(targetCamId);
+          delete state.commandUiByCameraId[targetCamId];
+          if (state.activeCameraId === targetCamId) {
+            await closePlayerModal('device_binding_changed');
+          }
+        }
         showToast('Camera bound to selected Android device.', 'success');
         await Promise.all([refreshCameras(true), refreshDevices(true)]);
-        openPairingModal(state.pairingState.cameraId);
-        return;
+        if (!state.disposed && myGen === state.pairingOpGen && state.pairingState.cameraId === targetCamId) {
+          openPairingModal(targetCamId);
+        }
+        return { ok: true };
       }
       var err = cameraApi.normalizeCameraError(res);
-      if (errBox) {
+      if (errBox && state.pairingState.cameraId === targetCamId) {
         errBox.textContent = err.message;
         errBox.hidden = false;
       }
       showToast(err.message, 'error');
+      return { ok: false, code: err.code, message: err.message };
     }
 
-    async function handleDissociateDevice() {
-      if (!cameraApi || !state.pairingState.cameraId) return;
+    function openDissociateConfirm() {
+      var targetCamId = state.pairingState.cameraId;
+      if (!targetCamId) return;
+      var cam = findCameraById(targetCamId);
+      if (!cam || !cam.deviceId) return;
+      var confirmPanel = el('pairing-dissociate-confirm');
+      var textEl = el('pairing-dissociate-confirm-text');
+      if (textEl) {
+        var devName = (cam.device && cam.device.deviceName) || maskSafeRef(cam.deviceId);
+        var topology = summarizeMultiCameraTopology(state.cameras);
+        var sharedCount = topology.deviceShareCounts[cam.deviceId] || 1;
+        var extra = sharedCount > 1
+          ? ' Other cameras bound to ' + devName + ' remain connected.'
+          : '';
+        textEl.textContent =
+          'Confirm unlinking "' + (cam.cameraName || cam.id) + '" from "' + devName + '". This sets only this camera Offline, cancels its pending commands, closes its active viewer sessions, and preserves the Android phone and Storage servers.' + extra;
+      }
+      if (confirmPanel) {
+        confirmPanel.hidden = false;
+      } else {
+        void confirmDissociateDevice();
+      }
+    }
+
+    async function confirmDissociateDevice() {
+      if (!cameraApi || state.disposed || !state.pairingState.cameraId || state.pairingActionInFlight) {
+        return { ok: false };
+      }
+      var targetCamId = state.pairingState.cameraId;
+      var myGen = state.pairingOpGen;
       var errBox = el('pairing-error-box');
       if (errBox) {
         errBox.hidden = true;
         errBox.textContent = '';
       }
-      var res = await cameraApi.dissociateDevice(state.pairingState.cameraId);
+
+      var assocBtn = el('btn-pairing-associate');
+      var dissocBtn = el('btn-pairing-dissociate');
+      var confirmBtn = el('btn-confirm-dissociate-device');
+      state.pairingActionInFlight = true;
+      if (assocBtn) assocBtn.disabled = true;
+      if (dissocBtn) dissocBtn.disabled = true;
+      if (confirmBtn) {
+        confirmBtn.disabled = true;
+        confirmBtn.textContent = 'Unlinking...';
+      }
+
+      var res;
+      try {
+        res = await cameraApi.dissociateDevice(targetCamId);
+      } finally {
+        state.pairingActionInFlight = false;
+        if (assocBtn) assocBtn.disabled = false;
+        if (dissocBtn) dissocBtn.disabled = false;
+        if (confirmBtn) {
+          confirmBtn.disabled = false;
+          confirmBtn.textContent = 'Confirm Unlink Host';
+        }
+      }
+      if (state.disposed) return { ok: false, stale: true };
+
       if (res && res.ok && res.data && res.data.success) {
+        abortCameraCommandRequest(targetCamId);
+        delete state.commandUiByCameraId[targetCamId];
+        if (state.activeCameraId === targetCamId) {
+          await closePlayerModal('device_dissociated');
+        }
+        hideDissociateConfirmPanel();
         showToast('Device binding removed from camera.', 'success');
         await Promise.all([refreshCameras(true), refreshDevices(true)]);
-        openPairingModal(state.pairingState.cameraId);
-        return;
+        if (!state.disposed && myGen === state.pairingOpGen && state.pairingState.cameraId === targetCamId) {
+          openPairingModal(targetCamId);
+        }
+        return { ok: true };
       }
       var err = cameraApi.normalizeCameraError(res);
-      if (errBox) {
+      if (errBox && state.pairingState.cameraId === targetCamId) {
         errBox.textContent = err.message;
         errBox.hidden = false;
       }
       showToast(err.message, 'error');
+      return { ok: false, code: err.code, message: err.message };
     }
 
     async function handleConfirmDeleteCamera() {
-      if (!cameraApi || !state.deleteTargetCameraId) return;
+      if (!cameraApi || state.disposed || !state.deleteTargetCameraId || state.deleteInFlight) {
+        return { ok: false };
+      }
       var targetId = state.deleteTargetCameraId;
-      var res = await cameraApi.unregisterCamera(targetId);
+      var myDeleteGen = state.deleteOpGen;
+      var submitBtn = el('btn-confirm-delete-camera');
+      var inputEl = el('delete-camera-confirm-input');
+      var errBox = el('camera-delete-error');
+      if (errBox) {
+        errBox.hidden = true;
+        errBox.textContent = '';
+      }
+
+      state.deleteInFlight = true;
+      if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.textContent = 'Unregistering...';
+      }
+      if (inputEl) inputEl.disabled = true;
+
+      var res;
+      try {
+        res = await cameraApi.unregisterCamera(targetId);
+      } finally {
+        state.deleteInFlight = false;
+        if (inputEl) inputEl.disabled = false;
+      }
+
+      if (state.disposed) return { ok: false, stale: true };
+
       if (res && res.ok && res.data && res.data.success) {
+        abortCameraCommandRequest(targetId);
+        delete state.commandUiByCameraId[targetId];
+        delete state.actionInFlight[targetId];
+        if (state.selectedFocusCameraId === targetId) state.selectedFocusCameraId = null;
+        if (state.lastViewedCameraId === targetId) state.lastViewedCameraId = null;
         if (state.activeCameraId === targetId) {
           await closePlayerModal('camera_unregistered');
+        }
+        if (state.cameras.length <= 1 && state.cameraPage > 1) {
+          state.cameraPage -= 1;
         }
         closeDeleteModal();
         showToast('Camera unregistered cleanly.', 'success');
         await Promise.all([refreshCameras(true), refreshDevices(true)]);
-        return;
+        return { ok: true };
       }
-      var errBox = el('camera-delete-error');
+
       var msg = cameraApi.normalizeCameraError(res).message;
-      if (errBox) {
-        errBox.textContent = msg;
-        errBox.hidden = false;
+      if (myDeleteGen === state.deleteOpGen && state.deleteTargetCameraId === targetId) {
+        var cam = findCameraById(targetId);
+        var expected = cam ? ((cam.cameraName || '') + ' DELETE') : '';
+        if (submitBtn) {
+          submitBtn.textContent = 'Unregister Camera';
+          submitBtn.disabled = !inputEl || !expected || inputEl.value !== expected;
+        }
+        if (errBox) {
+          errBox.textContent = msg;
+          errBox.hidden = false;
+        }
       }
+      return { ok: false, message: msg };
     }
 
     // -----------------------------------------------------------------------
@@ -4087,16 +4535,16 @@
 
         return (
           '<tr>' +
-            '<td><strong>' + escapeHtml(sess.cameraName || sess.cameraId) + '</strong></td>' +
-            '<td><span class="camera-id-mono">' + escapeHtml(sess.sessionRef || sess.sessionId) + '</span></td>' +
-            '<td>' +
+            '<td data-label="Camera"><strong>' + escapeHtml(sess.cameraName || sess.cameraId) + '</strong></td>' +
+            '<td data-label="Session Ref"><span class="camera-id-mono">' + escapeHtml(sess.sessionRef || sess.sessionId) + '</span></td>' +
+            '<td data-label="Session &amp; Signaling State">' +
               '<span class="camera-state-badge ' + escapeHtml(classified.badgeClass) + '">' + escapeHtml(classified.label) + '</span>' +
               '<div class="form-helper" style="margin-top: 3px;">' + escapeHtml(classified.hint) + '</div>' +
             '</td>' +
-            '<td><span class="camera-id-mono">' + escapeHtml(sess.transportType || 'P2P') + '</span></td>' +
-            '<td><span class="camera-id-mono">' + escapeHtml(formatTimestampShort(sess.createdAt || sess.startedAt)) + '</span></td>' +
-            '<td><span class="camera-id-mono">' + escapeHtml(formatTimestampShort(sess.expiresAt)) + '</span></td>' +
-            '<td>' + actionCell + '</td>' +
+            '<td data-label="Transport"><span class="camera-id-mono">' + escapeHtml(sess.transportType || 'P2P') + '</span></td>' +
+            '<td data-label="Created"><span class="camera-id-mono">' + escapeHtml(formatTimestampShort(sess.createdAt || sess.startedAt)) + '</span></td>' +
+            '<td data-label="Expires"><span class="camera-id-mono">' + escapeHtml(formatTimestampShort(sess.expiresAt)) + '</span></td>' +
+            '<td data-label="Action" class="camera-table-action-cell camera-session-action-cell">' + actionCell + '</td>' +
           '</tr>'
         );
       }).join('');
@@ -4120,8 +4568,32 @@
         '</div>';
     }
 
+    function abortSessionsRequests() {
+      state.sessionsOpGen += 1;
+      state.revokeOpGen += 1;
+      if (state.sessionsAbortController && typeof state.sessionsAbortController.abort === 'function') {
+        try { state.sessionsAbortController.abort(); } catch (_) {}
+      }
+      state.sessionsAbortController = null;
+      if (state.revokeAbortController && typeof state.revokeAbortController.abort === 'function') {
+        try { state.revokeAbortController.abort(); } catch (_) {}
+      }
+      state.revokeAbortController = null;
+      state.sessionsState.loading = false;
+      state.revokingSessionId = null;
+    }
+
     async function refreshSessions(silent) {
-      if (!cameraApi || typeof cameraApi.listViewingSessions !== 'function') return;
+      if (!cameraApi || typeof cameraApi.listViewingSessions !== 'function' || state.disposed) return;
+      state.sessionsOpGen += 1;
+      var mySessionsGen = state.sessionsOpGen;
+      var myMutationSeq = state.sessionsMutationSeq;
+      if (state.sessionsAbortController && typeof state.sessionsAbortController.abort === 'function') {
+        try { state.sessionsAbortController.abort(); } catch (_) {}
+      }
+      var ac = typeof AbortController === 'function' ? new AbortController() : null;
+      state.sessionsAbortController = ac;
+
       if (!silent) {
         state.sessionsState.loading = true;
         renderSessionsPanel();
@@ -4135,8 +4607,24 @@
         page: state.sessionsState.page,
         limit: state.sessionsState.limit
       };
-      var res = await cameraApi.listViewingSessions(query);
+      var res;
+      try {
+        res = await cameraApi.listViewingSessions(query, ac ? { signal: ac.signal } : undefined);
+      } catch (err) {
+        res = {
+          ok: false,
+          aborted: Boolean(err && err.name === 'AbortError'),
+          status: 0,
+          data: { success: false, error: { code: err && err.name === 'AbortError' ? 'REQUEST_ABORTED' : 'NETWORK_ERROR', message: err && err.message ? err.message : 'Unable to load viewer sessions.' } }
+        };
+      }
+
+      if (state.disposed || mySessionsGen !== state.sessionsOpGen || myMutationSeq < state.sessionsMutationSeq) {
+        return;
+      }
+      state.sessionsAbortController = null;
       state.sessionsState.loading = false;
+      if (res && res.aborted) return;
 
       if (res && res.ok && res.data && res.data.success && res.data.data) {
         var dPayload = res.data.data;
@@ -4159,6 +4647,7 @@
       var session = findSessionById(sessionId);
       var modal = el('camera-revoke-session-modal');
       if (!session || !modal) return;
+      state.revokeOpGen += 1;
       state.revokeSessionTarget = session;
       var classified = classifySessionTruthfulState(session);
 
@@ -4184,6 +4673,11 @@
     }
 
     function closeRevokeSessionModal() {
+      state.revokeOpGen += 1;
+      if (state.revokeAbortController && typeof state.revokeAbortController.abort === 'function') {
+        try { state.revokeAbortController.abort(); } catch (_) {}
+      }
+      state.revokeAbortController = null;
       state.revokeSessionTarget = null;
       var modal = el('camera-revoke-session-modal');
       if (modal) modal.hidden = true;
@@ -4191,19 +4685,30 @@
 
     async function handleConfirmRevokeSession() {
       var target = state.revokeSessionTarget;
-      if (!cameraApi || !target || state.revokingSessionId) return;
+      if (!cameraApi || !target || state.revokingSessionId || state.disposed) return;
       var confirmBtn = el('btn-confirm-revoke-session');
       var errEl = el('camera-revoke-session-error');
       var reasonEl = el('revoke-session-reason-input');
       var reason = reasonEl && safeTrim(reasonEl.value) ? safeTrim(reasonEl.value) : 'REVOKED_BY_OWNER';
 
+      state.revokeOpGen += 1;
+      var myRevokeGen = state.revokeOpGen;
+      var ac = typeof AbortController === 'function' ? new AbortController() : null;
+      state.revokeAbortController = ac;
       state.revokingSessionId = target.sessionId;
       if (confirmBtn) confirmBtn.disabled = true;
       if (errEl) errEl.hidden = true;
 
       try {
-        var res = await cameraApi.revokeViewingSession(target.cameraId, target.sessionId, reason);
+        var res = await cameraApi.revokeViewingSession(
+          target.cameraId,
+          target.sessionId,
+          reason,
+          ac ? { signal: ac.signal } : undefined
+        );
+        if (state.disposed || myRevokeGen !== state.revokeOpGen) return;
         if (res && res.ok && res.data && res.data.success) {
+          state.sessionsMutationSeq += 1;
           var payload = res.data.data || {};
           closeRevokeSessionModal();
           if (payload.alreadyRevoked) {
@@ -4222,8 +4727,11 @@
           errEl.hidden = false;
         }
       } finally {
-        state.revokingSessionId = null;
-        if (confirmBtn) confirmBtn.disabled = false;
+        if (myRevokeGen === state.revokeOpGen) {
+          state.revokingSessionId = null;
+          state.revokeAbortController = null;
+          if (confirmBtn) confirmBtn.disabled = false;
+        }
       }
     }
 
@@ -4318,11 +4826,11 @@
         }
         return (
           '<tr>' +
-            '<td><span class="camera-id-mono">' + escapeHtml(formatTimestampShort(rec.periodStart)) + ' to ' + escapeHtml(formatTimestampShort(rec.periodEnd)) + '</span></td>' +
-            '<td>' + escapeHtml(rec.cameraName || rec.cameraInstanceId || 'Account Level') + '</td>' +
-            '<td><span class="camera-state-badge camera-state-badge--neutral">' + escapeHtml(rec.category) + '</span></td>' +
-            '<td><span class="camera-id-mono">' + escapeHtml(displayVal) + '</span></td>' +
-            '<td><span class="camera-id-mono">' + escapeHtml(rec.unit || '--') + '</span></td>' +
+            '<td data-label="Measurement Period (UTC)"><span class="camera-id-mono">' + escapeHtml(formatTimestampShort(rec.periodStart)) + ' to ' + escapeHtml(formatTimestampShort(rec.periodEnd)) + '</span></td>' +
+            '<td data-label="Camera Scope">' + escapeHtml(rec.cameraName || rec.cameraInstanceId || 'Account Level') + '</td>' +
+            '<td data-label="Category"><span class="camera-state-badge camera-state-badge--neutral">' + escapeHtml(rec.category) + '</span></td>' +
+            '<td data-label="Metered Quantity"><span class="camera-id-mono">' + escapeHtml(displayVal) + '</span></td>' +
+            '<td data-label="Unit"><span class="camera-id-mono">' + escapeHtml(rec.unit || '--') + '</span></td>' +
           '</tr>'
         );
       }).join('');
@@ -4374,8 +4882,21 @@
 
     function handleAuthSessionEnded() {
       state.refreshCamerasGen += 1;
+      state.pairingOpGen += 1;
+      state.deleteOpGen += 1;
+      state.settingsOpGen += 1;
+      state.registerInFlight = false;
+      state.pairingActionInFlight = false;
+      state.deleteInFlight = false;
       abortCamerasRequest();
+      abortSettingsRequest();
+      abortSessionsRequests();
       abortAllCameraCommands();
+      closeRegisterModal();
+      closeSettingsModal();
+      closeRevokeSessionModal();
+      closePairingModal();
+      closeDeleteModal();
       if (state.monitorPoller && typeof state.monitorPoller.stop === 'function') {
         state.monitorPoller.stop();
       }
@@ -4395,10 +4916,23 @@
       state.disposed = true;
       state.liveViewerOpGen += 1;
       state.refreshCamerasGen += 1;
+      state.pairingOpGen += 1;
+      state.deleteOpGen += 1;
+      state.settingsOpGen += 1;
+      state.registerInFlight = false;
+      state.pairingActionInFlight = false;
+      state.deleteInFlight = false;
       abortPreFlight();
       abortCamerasRequest();
+      abortSettingsRequest();
+      abortSessionsRequests();
       abortAllCameraCommands();
       scrubPairingState();
+      closeRegisterModal();
+      closeSettingsModal();
+      closeRevokeSessionModal();
+      closePairingModal();
+      closeDeleteModal();
       if (state.monitorPoller && typeof state.monitorPoller.dispose === 'function') {
         state.monitorPoller.dispose();
         state.monitorPoller = null;
@@ -4467,7 +5001,14 @@
 
         if (action === 'toggle-menu') {
           ev.stopPropagation();
-          var menu = doc.querySelector('.camera-menu-dropdown[data-menu-camera-id="' + cameraId + '"]');
+          var menus = doc.querySelectorAll('.camera-menu-dropdown');
+          var menu = null;
+          for (var mIdx = 0; mIdx < menus.length; mIdx += 1) {
+            if (menus[mIdx] && menus[mIdx].getAttribute('data-menu-camera-id') === cameraId) {
+              menu = menus[mIdx];
+              break;
+            }
+          }
           var wasHidden = menu ? menu.hidden : true;
           closeAllCardMenus();
           if (menu && wasHidden) {
@@ -4508,9 +5049,12 @@
           openCommandModal(cameraId, action);
         } else if (action === 'reset-filters') {
           state.filterStatus = 'ALL';
+          state.filterDevice = 'ALL';
           state.searchQuery = '';
           var searchEl = el('camera-search-input');
           if (searchEl) searchEl.value = '';
+          var hostFilterEl = el('camera-device-filter');
+          if (hostFilterEl) hostFilterEl.value = 'ALL';
           renderGrid();
         } else if (action === 'reset-device-filters') {
           state.devicesState.filterMode = 'ALL';
@@ -4526,6 +5070,34 @@
         searchInput.addEventListener('input', function () {
           state.searchQuery = searchInput.value || '';
           renderGrid();
+        });
+      }
+
+      var hostFilterSel = el('camera-device-filter');
+      if (hostFilterSel) {
+        hostFilterSel.addEventListener('change', function () {
+          state.filterDevice = hostFilterSel.value || 'ALL';
+          renderGrid();
+        });
+      }
+
+      var btnCamPrev = el('btn-cameras-prev');
+      if (btnCamPrev) {
+        btnCamPrev.addEventListener('click', function () {
+          if ((state.cameraPage || 1) > 1 && !state.loading) {
+            state.cameraPage -= 1;
+            void refreshCameras(false);
+          }
+        });
+      }
+
+      var btnCamNext = el('btn-cameras-next');
+      if (btnCamNext) {
+        btnCamNext.addEventListener('click', function () {
+          if (state.cameraHasMore && !state.loading) {
+            state.cameraPage += 1;
+            void refreshCameras(false);
+          }
         });
       }
 
@@ -4588,10 +5160,16 @@
       if (btnClearPairing) btnClearPairing.addEventListener('click', scrubPairingState);
 
       var btnAssoc = el('btn-pairing-associate');
-      if (btnAssoc) btnAssoc.addEventListener('click', handleAssociateDevice);
+      if (btnAssoc) btnAssoc.addEventListener('click', function () { void handleAssociateDevice(); });
 
       var btnDissoc = el('btn-pairing-dissociate');
-      if (btnDissoc) btnDissoc.addEventListener('click', handleDissociateDevice);
+      if (btnDissoc) btnDissoc.addEventListener('click', openDissociateConfirm);
+
+      var btnConfirmDissoc = el('btn-confirm-dissociate-device');
+      if (btnConfirmDissoc) btnConfirmDissoc.addEventListener('click', function () { void confirmDissociateDevice(); });
+
+      var btnCancelDissoc = el('btn-cancel-dissociate-device');
+      if (btnCancelDissoc) btnCancelDissoc.addEventListener('click', hideDissociateConfirmPanel);
 
       var deleteInput = el('delete-camera-confirm-input');
       if (deleteInput) {
@@ -4942,6 +5520,14 @@
       openCommandModal: openCommandModal,
       closeCommandModal: closeCommandModal,
       confirmCameraCommand: confirmAndExecuteCameraCommand,
+      openPairingModal: openPairingModal,
+      closePairingModal: closePairingModal,
+      associateDevice: handleAssociateDevice,
+      openDissociateConfirm: openDissociateConfirm,
+      confirmDissociateDevice: confirmDissociateDevice,
+      openDeleteModal: openDeleteModal,
+      closeDeleteModal: closeDeleteModal,
+      confirmDeleteCamera: handleConfirmDeleteCamera,
       openOnboardingModal: openOnboardingModal,
       closeOnboardingModal: closeOnboardingModal,
       openRegisterModal: openRegisterModal,
@@ -4981,6 +5567,7 @@
     deriveCameraCommandState: deriveCameraCommandState,
     buildCommandConfirmationContext: buildCommandConfirmationContext,
     isDeviceOperational: isDeviceOperational,
+    summarizeMultiCameraTopology: summarizeMultiCameraTopology,
     filterCamerasList: filterCamerasList,
     computeDashboardSummary: computeDashboardSummary,
     deriveCameraMonitoringSummary: deriveCameraMonitoringSummary,

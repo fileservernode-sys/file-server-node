@@ -428,6 +428,7 @@
         { label: 'Configured Resolution', value: mergedCam.resolution || '720p' },
         { label: 'Target Frame Rate', value: (typeof mergedCam.fps === 'number' ? mergedCam.fps : 20) + ' fps' },
         { label: 'Lens Facing', value: String(mergedCam.lensFacing || 'BACK').toUpperCase() },
+        { label: 'Device-Reported Applied Config', value: (mergedCam.configuration && mergedCam.configuration.hasDeviceReportedConfig) ? 'Reported by Android' : 'Not reported by Android' },
         { label: 'Audio Capture (V1)', value: 'Disabled (Video-Only V1 Transport)' },
         {
           label: 'Video Codec Contract',
@@ -495,6 +496,298 @@
     };
   }
 
+  function extractSavedCameraConfig(cameraPayload) {
+    var cam = cameraPayload && typeof cameraPayload === 'object' ? cameraPayload : {};
+    var cfg = cam.configuration && typeof cam.configuration === 'object' ? cam.configuration : null;
+    var saved = cfg && cfg.saved && typeof cfg.saved === 'object' ? cfg.saved : {};
+
+    var rawName = saved.cameraName !== undefined ? saved.cameraName : cam.cameraName;
+    var rawRes = saved.resolution !== undefined ? saved.resolution : cam.resolution;
+    var rawFps = saved.fps !== undefined ? saved.fps : cam.fps;
+    var rawLens = saved.lensFacing !== undefined ? saved.lensFacing : cam.lensFacing;
+
+    return {
+      cameraName: typeof rawName === 'string' && rawName.trim() ? rawName.trim() : 'Unnamed Camera',
+      resolution: typeof rawRes === 'string' && rawRes.trim() ? rawRes.trim() : '720p',
+      fps: typeof rawFps === 'number' && Number.isInteger(rawFps) ? rawFps : 20,
+      lensFacing: String(rawLens || 'BACK').trim().toUpperCase() === 'FRONT' ? 'FRONT' : 'BACK',
+      audioEnabled: false,
+      updatedAt: saved.updatedAt || cam.updatedAt || null
+    };
+  }
+
+  function areSavedConfigsEqual(a, b) {
+    if (!a || !b) return false;
+    return (
+      String(a.cameraName || '') === String(b.cameraName || '') &&
+      String(a.resolution || '') === String(b.resolution || '') &&
+      Number(a.fps) === Number(b.fps) &&
+      String(a.lensFacing || '') === String(b.lensFacing || '')
+    );
+  }
+
+  /**
+   * Builds non-secret settings view model distinguishing backend saved values,
+   * unsaved/requested drafts, Android-reported runtime configuration, and unverified HAL capabilities.
+   */
+  function deriveCameraSettingsPresentation(cameraPayload, statusPayload, settingsUiState, dashOverride) {
+    var dash = dashOverride || defaultDash || {};
+    var cam = cameraPayload && typeof cameraPayload === 'object' ? cameraPayload : {};
+    var st = statusPayload && typeof statusPayload === 'object' ? statusPayload : {};
+    var ui = settingsUiState && typeof settingsUiState === 'object' ? settingsUiState : {};
+
+    var saved = extractSavedCameraConfig(cam);
+    var draft = ui.draft && typeof ui.draft === 'object'
+      ? {
+          cameraName: typeof ui.draft.cameraName === 'string' ? ui.draft.cameraName : saved.cameraName,
+          resolution: typeof ui.draft.resolution === 'string' ? ui.draft.resolution : saved.resolution,
+          fps: ui.draft.fps !== undefined && ui.draft.fps !== null ? Number(ui.draft.fps) : saved.fps,
+          lensFacing: typeof ui.draft.lensFacing === 'string' ? ui.draft.lensFacing.trim().toUpperCase() : saved.lensFacing
+        }
+      : {
+          cameraName: saved.cameraName,
+          resolution: saved.resolution,
+          fps: saved.fps,
+          lensFacing: saved.lensFacing
+        };
+
+    var dirtyFields = [];
+    if (String(draft.cameraName || '').trim() !== saved.cameraName) dirtyFields.push('cameraName');
+    if (String(draft.resolution || '') !== saved.resolution) dirtyFields.push('resolution');
+    if (Number(draft.fps) !== saved.fps) dirtyFields.push('fps');
+    if (String(draft.lensFacing || '').toUpperCase() !== saved.lensFacing) dirtyFields.push('lensFacing');
+    var dirty = Boolean(ui.dirty !== undefined ? ui.dirty : dirtyFields.length > 0);
+
+    var cfg = cam.configuration && typeof cam.configuration === 'object' ? cam.configuration : {};
+    var meta = cam.metadata && typeof cam.metadata === 'object' ? cam.metadata : {};
+    var reportedRaw = cfg.deviceReported && typeof cfg.deviceReported === 'object'
+      ? cfg.deviceReported
+      : (meta.reportedConfig && typeof meta.reportedConfig === 'object' ? meta.reportedConfig : null);
+    var hasReported = Boolean(
+      (cfg.hasDeviceReportedConfig === true || reportedRaw) &&
+      reportedRaw &&
+      (reportedRaw.resolution || reportedRaw.fps || reportedRaw.lensFacing)
+    );
+
+    var deviceReported = {
+      available: hasReported,
+      resolution: hasReported && reportedRaw.resolution ? String(reportedRaw.resolution) : null,
+      fps: hasReported && typeof reportedRaw.fps === 'number' ? reportedRaw.fps : null,
+      lensFacing: hasReported && reportedRaw.lensFacing ? String(reportedRaw.lensFacing).toUpperCase() : null,
+      reportedAt: hasReported && reportedRaw.reportedAt ? reportedRaw.reportedAt : null,
+      lensText: hasReported && reportedRaw.lensFacing
+        ? ('Device applied: ' + String(reportedRaw.lensFacing).toUpperCase())
+        : 'Device applied: Not reported by Android',
+      resolutionText: hasReported && reportedRaw.resolution
+        ? ('Device applied: ' + String(reportedRaw.resolution))
+        : 'Device applied: Not reported by Android',
+      fpsText: hasReported && typeof reportedRaw.fps === 'number'
+        ? ('Device applied: ' + String(reportedRaw.fps) + ' fps')
+        : 'Device applied: Not reported by Android'
+    };
+
+    var capObj = cfg.capabilities && typeof cfg.capabilities === 'object' ? cfg.capabilities : {};
+    var capabilitiesAuthoritative = capObj.authoritative === true;
+    var capabilitySummary = capabilitiesAuthoritative
+      ? 'Hardware capabilities: Reported by Android Camera2 HAL'
+      : 'Hardware capabilities: Unverified remotely (Camera2 HAL validated locally on device)';
+
+    var dev = cam.device && typeof cam.device === 'object' ? cam.device : null;
+    var isBound = Boolean(cam.deviceId && dev);
+    var rawStatus = String(st.status || cam.status || 'OFFLINE').toUpperCase();
+    var isStale = Boolean(st.isHeartbeatStale !== undefined ? st.isHeartbeatStale : cam.isHeartbeatStale);
+    var pendingCmd = st.pendingCommand || cam.pendingCommand || null;
+    var pendingAction = pendingCmd && pendingCmd.action ? String(pendingCmd.action).toUpperCase() : null;
+    var isRevoked = Boolean(dev && (dev.isCredentialRevoked === true || String(dev.claimStatus || '').toUpperCase() === 'REVOKED'));
+    var isCredExpired = Boolean(dev && dev.eligibilityStatus === 'CREDENTIAL_EXPIRED');
+    var isIneligible = Boolean(dev && (dev.eligibilityStatus === 'MISSING_CAMERA_CREDENTIAL' || dev.eligibilityStatus === 'UNVERIFIED_INSTALLATION'));
+
+    var stateBadge;
+    if (ui.saving) {
+      stateBadge = { label: 'Saving Changes...', badgeClass: 'camera-state-badge--warn' };
+    } else if (ui.feedback && ui.feedback.type === 'error') {
+      stateBadge = { label: 'Save Failed', badgeClass: 'camera-state-badge--danger' };
+    } else if (dirty) {
+      stateBadge = { label: 'Unsaved Changes', badgeClass: 'camera-state-badge--warn' };
+    } else if (deviceReported.available) {
+      stateBadge = { label: 'Confirmed by Device', badgeClass: 'camera-state-badge--live' };
+    } else if (!isBound) {
+      stateBadge = { label: 'Saved (Unbound Slot)', badgeClass: 'camera-state-badge--neutral' };
+    } else if (isRevoked || isCredExpired || isIneligible || rawStatus === 'OFFLINE' || rawStatus === 'ERROR' || isStale) {
+      stateBadge = { label: 'Saved (Device Unavailable)', badgeClass: 'camera-state-badge--warn' };
+    } else {
+      stateBadge = { label: 'Saved (Unconfirmed by Device)', badgeClass: 'camera-state-badge--neutral' };
+    }
+
+    var notes = [];
+    if (!isBound) {
+      notes.push('No Android device is linked to this camera slot. Saving updates control-plane preferences only.');
+    } else if (isRevoked) {
+      notes.push('Bound device credential is revoked. Re-enroll the Android device before saved settings can apply.');
+    } else if (isCredExpired) {
+      notes.push('Bound device credential is expired. Refresh device credentials in the Android app.');
+    } else if (isIneligible) {
+      notes.push('Bound device lacks verified Camera entitlement or credential. Control-plane saves do not enable capture.');
+    } else if (rawStatus === 'ERROR') {
+      notes.push('Camera is in ERROR state on control plane. Saving updates preferences without forcing Android recovery.');
+    } else if (isStale) {
+      notes.push('Camera heartbeat is stale. Saved preferences remain stored on ZdexCloud without Android confirmation.');
+    } else if (rawStatus === 'OFFLINE') {
+      notes.push('Camera engine is OFFLINE. Preferences are saved on the control plane only and are not pushed to Android.');
+    } else if (rawStatus === 'CONNECTING' || rawStatus === 'RECONNECTING') {
+      notes.push('Camera lifecycle state is ' + rawStatus + '. Saving updates control-plane preferences without interrupting startup or reconnection.');
+    } else if (rawStatus === 'STREAMING' || rawStatus === 'ONLINE') {
+      notes.push('Camera lifecycle state is ' + rawStatus + '. Saving updates ZdexCloud preferences only and does not live-reconfigure Android Camera2 or active WebRTC viewing.');
+    } else {
+      notes.push('Device connection state is unverified. Saved settings reflect ZdexCloud control-plane storage only.');
+    }
+
+    if (pendingAction) {
+      notes.push('Pending ' + pendingAction + ' command is in flight and remains unaffected by control-plane settings edits.');
+    }
+    if (!deviceReported.available) {
+      notes.push('Android does not report applied capture settings or Camera2 HAL capabilities back to ZdexCloud; hardware preferences on the phone remain device/account-local.');
+    }
+    notes.push('Edits target only this camera record and never alter sibling cameras or Storage configuration.');
+
+    return {
+      saved: saved,
+      savedUpdatedText: saved.updatedAt ? ('Last saved: ' + formatIsoTimestamp(saved.updatedAt, dash)) : 'Last saved: Control-plane record',
+      draft: draft,
+      dirtyFields: dirtyFields,
+      dirty: dirty,
+      saving: Boolean(ui.saving),
+      deviceReported: deviceReported,
+      capabilities: {
+        authoritative: capabilitiesAuthoritative,
+        summaryText: capabilitySummary,
+        audioSupported: false
+      },
+      statusBadge: stateBadge,
+      availabilityNotice: notes.join(' ')
+    };
+  }
+
+  function deriveDetailSessionRowView(session, dashOverride) {
+    var s = session && typeof session === 'object' ? session : {};
+    var dash = dashOverride || defaultDash || {};
+    var classified = typeof dash.classifySessionTruthfulState === 'function'
+      ? dash.classifySessionTruthfulState(s)
+      : {
+          code: String(s.effectiveState || s.dbStatus || 'PENDING_OR_DISCONNECTED').toUpperCase(),
+          label: String(s.effectiveState || s.dbStatus || 'Pending'),
+          badgeClass: 'camera-state-badge--neutral',
+          hint: s.terminationReason || 'Session record from backend control plane.',
+          canRevoke: Boolean(s.isRevocable)
+        };
+
+    var isTerminal = s.dbStatus === 'REVOKED' || s.dbStatus === 'ENDED' || s.dbStatus === 'FAILED' || s.dbStatus === 'TIMED_OUT' || s.isExpired === true;
+    var sigConnected = Boolean(s.signalingConnected === true && !isTerminal);
+    var sigText;
+    if (isTerminal) {
+      sigText = 'Closed (' + (classified.label || s.dbStatus || 'Terminal') + ')';
+    } else if (sigConnected) {
+      sigText = 'WS Attached (This Node, LOCAL_PROCESS)';
+    } else if (s.signalingAvailabilityState === 'UNVERIFIED_OFF_INSTANCE' || s.dbStatus === 'ACTIVE' || s.dbStatus === 'NEGOTIATING' || s.dbStatus === 'INITIATED') {
+      sigText = 'No Local WS (UNVERIFIED_OFF_INSTANCE)';
+    } else {
+      sigText = 'Disconnected';
+    }
+
+    var activityIso = sigConnected && (s.lastActivityAt || s.signalingLastHeartbeatAt)
+      ? (s.lastActivityAt || s.signalingLastHeartbeatAt)
+      : (s.lastActivityAt || null);
+    var activityText = activityIso ? formatIsoTimestamp(activityIso, dash) : 'Not reported (Inactive)';
+
+    var createdIso = s.createdAt || s.startedAt || null;
+    var createdText = createdIso ? formatIsoTimestamp(createdIso, dash) : '--';
+    var expiresText = s.expiresAt ? formatIsoTimestamp(s.expiresAt, dash) : 'None';
+    var endedPart = s.endedAt ? ('Ended ' + formatIsoTimestamp(s.endedAt, dash)) : '';
+    var reasonPart = s.terminationReason ? ('Reason: ' + String(s.terminationReason)) : '';
+    var termText = [endedPart, reasonPart].filter(Boolean).join(' | ') || (isTerminal ? 'Terminal state recorded' : 'Active window');
+
+    var sid = String(s.sessionId || '');
+    var safeRef = s.sessionRef ? String(s.sessionRef) : maskSafeRefFallback(sid);
+
+    return {
+      sessionId: sid,
+      sessionRef: safeRef,
+      dbStatus: String(s.dbStatus || 'INITIATED').toUpperCase(),
+      classified: classified,
+      signalingText: sigText,
+      signalingConnected: sigConnected,
+      transportText: [s.transportType || 'P2P', s.protocol || 'WEBRTC'].join(' / '),
+      createdText: createdText,
+      activityText: activityText,
+      expiresText: expiresText,
+      terminationText: termText,
+      canRevoke: Boolean(!isTerminal && classified.canRevoke && s.isRevocable !== false)
+    };
+  }
+
+  /**
+   * Builds all 6 independent connection-status layers without collapsing signaling or sessions into playback.
+   */
+  function deriveCameraConnectionLayersPresentation(detailPres, sessionsState) {
+    var p = detailPres && typeof detailPres === 'object' ? detailPres : {};
+    var mon = p.monitoring && typeof p.monitoring === 'object' ? p.monitoring : null;
+    var ss = sessionsState && typeof sessionsState === 'object' ? sessionsState : {};
+
+    var devConn = mon && mon.deviceConnectivity
+      ? mon.deviceConnectivity
+      : { label: p.hostConnSummary || 'Unknown', badgeClass: p.hostConnBadgeClass || 'camera-state-badge--neutral', detail: 'Device link and credential eligibility.' };
+    var hb = mon && mon.heartbeatFreshness
+      ? mon.heartbeatFreshness
+      : { label: p.isHeartbeatStale ? 'Stale' : 'Unverified', badgeClass: p.isHeartbeatStale ? 'camera-state-badge--warn' : 'camera-state-badge--neutral', detail: 'Evaluated from persisted camera heartbeat timestamp only.' };
+    var lifecycle = mon && mon.lifecycleState
+      ? mon.lifecycleState
+      : { label: p.lifecycleLabel || 'OFFLINE', badgeClass: p.lifecycleBadgeClass || 'camera-state-badge--neutral', detail: 'Backend persisted CameraInstance status.' };
+    var sigConn = mon && mon.signalingConnectivity
+      ? mon.signalingConnectivity
+      : { label: 'Unknown', badgeClass: 'camera-state-badge--neutral', scopeNote: 'Signaling connectivity is inspected locally on this API instance (LOCAL_PROCESS).' };
+    var playback = mon && mon.browserPlayback
+      ? mon.browserPlayback
+      : { label: 'Not Playing', badgeClass: 'camera-state-badge--neutral', detail: 'Video frames are not rendered on this detail inspection page.' };
+
+    var activeAuthCount = typeof ss.activeSessionCount === 'number' ? ss.activeSessionCount : 0;
+    var liveWsCount = typeof ss.signalingConnectedCount === 'number' ? ss.signalingConnectedCount : 0;
+    var sessionLayer;
+    if (ss.errorMessage) {
+      sessionLayer = {
+        label: 'Session Read Error',
+        badgeClass: 'camera-state-badge--warn',
+        detail: ss.errorMessage
+      };
+    } else if (ss.loading && !ss.evaluatedAt) {
+      sessionLayer = {
+        label: 'Checking Sessions',
+        badgeClass: 'camera-state-badge--neutral',
+        detail: 'Querying persisted viewer authorizations for this camera.'
+      };
+    } else if (activeAuthCount > 0) {
+      sessionLayer = {
+        label: String(activeAuthCount) + ' Active Auth / ' + String(liveWsCount) + ' Local WS',
+        badgeClass: liveWsCount > 0 ? 'camera-state-badge--live' : 'camera-state-badge--warn',
+        detail: 'Persisted authorizations do not prove video rendering; local WS shows sockets attached on this API node only.'
+      };
+    } else {
+      sessionLayer = {
+        label: 'No Active Viewers',
+        badgeClass: 'camera-state-badge--neutral',
+        detail: 'Zero unexpired viewer session authorizations on backend.'
+      };
+    }
+
+    return [
+      { key: 'device', title: '1. Camera Device Connectivity', label: devConn.label, badgeClass: devConn.badgeClass, detail: devConn.detail },
+      { key: 'heartbeat', title: '2. Camera Heartbeat', label: hb.label, badgeClass: hb.badgeClass, detail: hb.detail },
+      { key: 'lifecycle', title: '3. Camera Lifecycle', label: lifecycle.label, badgeClass: lifecycle.badgeClass, detail: lifecycle.detail },
+      { key: 'signaling', title: '4. Signaling Connectivity', label: sigConn.label, badgeClass: sigConn.badgeClass, detail: sigConn.scopeNote || sigConn.detail },
+      { key: 'sessions', title: '5. Viewer Session State', label: sessionLayer.label, badgeClass: sessionLayer.badgeClass, detail: sessionLayer.detail },
+      { key: 'playback', title: '6. Browser Playback', label: playback.label, badgeClass: playback.badgeClass, detail: playback.detail }
+    ];
+  }
+
   function renderKvListHtml(rows, dash) {
     var esc = dash && typeof dash.escapeHtml === 'function' ? dash.escapeHtml : escapeHtmlFallback;
     var items = Array.isArray(rows) ? rows : [];
@@ -556,6 +849,44 @@
         generation: 0,
         abortController: null
       },
+      settingsState: {
+        loadedCameraId: '',
+        savedSnapshot: null,
+        draft: null,
+        dirty: false,
+        saving: false,
+        generation: 0,
+        abortController: null,
+        pendingSaveTargetId: '',
+        externalUpdateNotice: '',
+        feedback: null,
+        fieldErrors: {},
+        lastSaveOutcome: null,
+        pendingLeaveHref: null
+      },
+      sessionsState: {
+        loadedCameraId: '',
+        loading: false,
+        sessions: [],
+        totalCount: 0,
+        activeSessionCount: 0,
+        signalingConnectedCount: 0,
+        page: 1,
+        limit: 10,
+        hasMore: false,
+        statusFilter: '',
+        includeInactive: false,
+        evaluatedAt: null,
+        errorMessage: '',
+        feedback: null,
+        generation: 0,
+        mutationSeq: 0,
+        abortController: null,
+        revokeTarget: null,
+        revokingSessionId: null,
+        revokeGeneration: 0,
+        revokeAbortController: null
+      },
       initialized: false,
       disposed: false
     };
@@ -611,6 +942,899 @@
       state.commandState.abortController = null;
       state.commandState.inFlightAction = null;
       state.commandState.generation += 1;
+    }
+
+    function abortDetailSettings() {
+      if (state.settingsState.abortController && typeof state.settingsState.abortController.abort === 'function') {
+        try { state.settingsState.abortController.abort(); } catch (_) {}
+      }
+      state.settingsState.abortController = null;
+      state.settingsState.saving = false;
+      state.settingsState.pendingSaveTargetId = '';
+      state.settingsState.generation += 1;
+    }
+
+    function applyDraftToSettingsInputs(draft) {
+      if (!draft) return;
+      var nameEl = byId('detail-setting-camera-name');
+      var lensEl = byId('detail-setting-lens');
+      var resEl = byId('detail-setting-resolution');
+      var fpsEl = byId('detail-setting-fps');
+      if (nameEl) nameEl.value = draft.cameraName !== undefined && draft.cameraName !== null ? String(draft.cameraName) : '';
+      if (lensEl) lensEl.value = draft.lensFacing || 'BACK';
+      if (resEl) resEl.value = draft.resolution || '720p';
+      if (fpsEl) fpsEl.value = draft.fps !== undefined && draft.fps !== null ? String(draft.fps) : '20';
+    }
+
+    function readDraftFromSettingsInputs() {
+      var fallback = state.settingsState.draft || state.settingsState.savedSnapshot || {
+        cameraName: '',
+        lensFacing: 'BACK',
+        resolution: '720p',
+        fps: 20
+      };
+      var nameEl = byId('detail-setting-camera-name');
+      var lensEl = byId('detail-setting-lens');
+      var resEl = byId('detail-setting-resolution');
+      var fpsEl = byId('detail-setting-fps');
+
+      var rawFps = fpsEl ? String(fpsEl.value).trim() : (fallback.fps !== undefined ? String(fallback.fps) : '');
+      var parsedFps = rawFps === '' ? '' : Number(rawFps);
+
+      return {
+        cameraName: nameEl ? String(nameEl.value) : String(fallback.cameraName || ''),
+        lensFacing: lensEl ? String(lensEl.value).trim().toUpperCase() : String(fallback.lensFacing || 'BACK').toUpperCase(),
+        resolution: resEl ? String(resEl.value).trim() : String(fallback.resolution || '720p'),
+        fps: parsedFps
+      };
+    }
+
+    function computeDirtyFields(savedSnapshot, draftObj) {
+      if (!savedSnapshot || !draftObj) return [];
+      var dirtyList = [];
+      if (String(draftObj.cameraName || '').trim() !== String(savedSnapshot.cameraName || '').trim()) {
+        dirtyList.push('cameraName');
+      }
+      if (String(draftObj.lensFacing || '').trim().toUpperCase() !== String(savedSnapshot.lensFacing || '').trim().toUpperCase()) {
+        dirtyList.push('lensFacing');
+      }
+      if (String(draftObj.resolution || '').trim() !== String(savedSnapshot.resolution || '').trim()) {
+        dirtyList.push('resolution');
+      }
+      if (draftObj.fps === '' || !Number.isFinite(Number(draftObj.fps)) || Number(draftObj.fps) !== Number(savedSnapshot.fps)) {
+        dirtyList.push('fps');
+      }
+      return dirtyList;
+    }
+
+    function syncSettingsFromCamera(cameraPayload, opts) {
+      var cam = cameraPayload && typeof cameraPayload === 'object' ? cameraPayload : null;
+      if (!cam) return;
+      var syncOpts = opts || {};
+      var nextSaved = extractSavedCameraConfig(cam);
+      var prevSaved = state.settingsState.savedSnapshot;
+      var switchedCamera = Boolean(state.settingsState.loadedCameraId && state.settingsState.loadedCameraId !== String(cam.id || ''));
+
+      state.settingsState.loadedCameraId = String(cam.id || '');
+      state.settingsState.savedSnapshot = nextSaved;
+
+      if (switchedCamera) {
+        abortDetailSettings();
+        state.settingsState.dirty = false;
+        state.settingsState.feedback = null;
+        state.settingsState.fieldErrors = {};
+        state.settingsState.externalUpdateNotice = '';
+        state.settingsState.pendingLeaveHref = null;
+        setHidden('detail-settings-leave-confirm', true);
+      }
+
+      if (syncOpts.forceReset || switchedCamera || !state.settingsState.draft || !state.settingsState.dirty) {
+        state.settingsState.draft = {
+          cameraName: nextSaved.cameraName,
+          resolution: nextSaved.resolution,
+          fps: nextSaved.fps,
+          lensFacing: nextSaved.lensFacing
+        };
+        state.settingsState.dirty = false;
+        applyDraftToSettingsInputs(state.settingsState.draft);
+      } else if (prevSaved && !areSavedConfigsEqual(prevSaved, nextSaved)) {
+        state.settingsState.externalUpdateNotice = 'Control-plane settings were updated in another refresh while you have unsaved edits. Save to overwrite or Cancel to reload.';
+      }
+    }
+
+    function renderFieldError(id, msg) {
+      var el = byId(id);
+      if (!el) return;
+      if (msg) {
+        el.textContent = msg;
+        el.hidden = false;
+      } else {
+        el.textContent = '';
+        el.hidden = true;
+      }
+    }
+
+    function renderDetailSettingsSection(pres) {
+      if (!state.camera) return;
+      var settingsPres = deriveCameraSettingsPresentation(state.camera, state.statusData, state.settingsState, dash);
+
+      setBadge('detail-settings-state-badge', settingsPres.statusBadge.label, settingsPres.statusBadge.badgeClass);
+      setText('detail-settings-availability-note', settingsPres.availabilityNotice);
+
+      setText('detail-setting-saved-name', settingsPres.saved.cameraName);
+      setText('detail-setting-saved-updated', settingsPres.savedUpdatedText);
+      setText('detail-setting-saved-lens', 'Saved: ' + settingsPres.saved.lensFacing);
+      setText('detail-setting-reported-lens', settingsPres.deviceReported.lensText);
+      setText('detail-setting-saved-resolution', 'Saved: ' + settingsPres.saved.resolution);
+      setText('detail-setting-reported-resolution', settingsPres.deviceReported.resolutionText);
+      setText('detail-setting-saved-fps', 'Saved: ' + settingsPres.saved.fps + ' fps');
+      setText('detail-setting-reported-fps', settingsPres.deviceReported.fpsText);
+      setText('detail-setting-capability-status', settingsPres.capabilities.summaryText);
+
+      var errs = state.settingsState.fieldErrors || {};
+      renderFieldError('detail-setting-camera-name-error', errs.cameraName || '');
+      renderFieldError('detail-setting-lens-error', errs.lensFacing || '');
+      renderFieldError('detail-setting-resolution-error', errs.resolution || '');
+      renderFieldError('detail-setting-fps-error', errs.fps || '');
+
+      var fbEl = byId('detail-settings-feedback');
+      if (fbEl) {
+        var fb = state.settingsState.feedback;
+        var extNotice = state.settingsState.externalUpdateNotice;
+        if (fb && fb.text) {
+          fbEl.textContent = extNotice ? (fb.text + ' ' + extNotice) : fb.text;
+          fbEl.className = 'alert ' + (fb.type === 'error' ? 'alert-error' : (fb.type === 'success' ? 'alert-success' : 'alert-info'));
+          fbEl.hidden = false;
+        } else if (extNotice) {
+          fbEl.textContent = extNotice;
+          fbEl.className = 'alert alert-warning';
+          fbEl.hidden = false;
+        } else {
+          fbEl.textContent = '';
+          fbEl.hidden = true;
+        }
+      }
+
+      var dirtyText = state.settingsState.saving
+        ? 'Saving changes to ZdexCloud control plane...'
+        : (state.settingsState.dirty
+          ? 'Unsaved changes (' + Math.max(1, settingsPres.dirtyFields.length) + ' modified)'
+          : 'No unsaved changes');
+      setText('detail-settings-dirty-indicator', dirtyText);
+
+      var cancelBtn = byId('btn-detail-settings-cancel');
+      var saveBtn = byId('btn-detail-settings-save');
+      if (cancelBtn) {
+        cancelBtn.disabled = state.settingsState.saving || !state.settingsState.dirty;
+      }
+      if (saveBtn) {
+        saveBtn.disabled = state.settingsState.saving || !state.settingsState.dirty;
+        saveBtn.textContent = state.settingsState.saving ? 'Saving...' : 'Save Settings';
+      }
+    }
+
+    function onSettingsInputChange(changedFieldName) {
+      if (state.disposed || !state.camera || state.settingsState.saving) return;
+      var draft = readDraftFromSettingsInputs();
+      state.settingsState.draft = draft;
+      if (changedFieldName && state.settingsState.fieldErrors && state.settingsState.fieldErrors[changedFieldName]) {
+        delete state.settingsState.fieldErrors[changedFieldName];
+      }
+      var dirtyList = computeDirtyFields(state.settingsState.savedSnapshot, draft);
+      state.settingsState.dirty = dirtyList.length > 0;
+      if (state.settingsState.feedback && state.settingsState.feedback.type === 'success') {
+        state.settingsState.feedback = null;
+      }
+      renderDetailSettingsSection();
+    }
+
+    function setSettingsDraftField(field, value) {
+      if (!state.settingsState.draft && state.camera) {
+        syncSettingsFromCamera(state.camera, { forceReset: true });
+      }
+      if (!state.settingsState.draft) return;
+      if (field === 'cameraName') {
+        var nameEl = byId('detail-setting-camera-name');
+        if (nameEl) nameEl.value = value === null || value === undefined ? '' : String(value);
+        state.settingsState.draft.cameraName = value === null || value === undefined ? '' : String(value);
+      } else if (field === 'lensFacing') {
+        var upperLens = String(value || '').trim().toUpperCase();
+        var lensEl = byId('detail-setting-lens');
+        if (lensEl) lensEl.value = upperLens;
+        state.settingsState.draft.lensFacing = upperLens;
+      } else if (field === 'resolution') {
+        var resEl = byId('detail-setting-resolution');
+        if (resEl) resEl.value = String(value || '');
+        state.settingsState.draft.resolution = String(value || '');
+      } else if (field === 'fps') {
+        var fpsEl = byId('detail-setting-fps');
+        if (fpsEl) fpsEl.value = value === null || value === undefined ? '' : String(value);
+        state.settingsState.draft.fps = value === '' || value === null || value === undefined ? '' : Number(value);
+      }
+      onSettingsInputChange(field);
+    }
+
+    function cancelSettingsEdits() {
+      if (state.disposed || !state.camera || state.settingsState.saving) return false;
+      var saved = state.settingsState.savedSnapshot || extractSavedCameraConfig(state.camera);
+      state.settingsState.draft = {
+        cameraName: saved.cameraName,
+        resolution: saved.resolution,
+        fps: saved.fps,
+        lensFacing: saved.lensFacing
+      };
+      state.settingsState.dirty = false;
+      state.settingsState.fieldErrors = {};
+      state.settingsState.externalUpdateNotice = '';
+      state.settingsState.feedback = null;
+      state.settingsState.pendingLeaveHref = null;
+      setHidden('detail-settings-leave-confirm', true);
+      applyDraftToSettingsInputs(state.settingsState.draft);
+      renderDetailSettingsSection();
+      return true;
+    }
+
+    async function saveCameraSettings(ev) {
+      if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
+      if (state.disposed || state.status !== 'loaded' || !state.camera || !cameraApi) {
+        return { ok: false, reason: 'not_ready' };
+      }
+      if (state.settingsState.saving) {
+        return { ok: false, reason: 'already_in_flight' };
+      }
+      if (typeof cameraApi.updateCameraConfig !== 'function') {
+        return { ok: false, reason: 'api_unavailable' };
+      }
+
+      var saved = state.settingsState.savedSnapshot || extractSavedCameraConfig(state.camera);
+      var currentDraft = readDraftFromSettingsInputs();
+      state.settingsState.draft = currentDraft;
+      var dirtyFields = computeDirtyFields(saved, currentDraft);
+      state.settingsState.dirty = dirtyFields.length > 0;
+
+      if (dirtyFields.length === 0) {
+        state.settingsState.feedback = { type: 'info', text: 'No configuration changes to save.' };
+        renderDetailSettingsSection();
+        return { ok: false, reason: 'no_changes' };
+      }
+
+      var changedInput = {};
+      for (var i = 0; i < dirtyFields.length; i += 1) {
+        var f = dirtyFields[i];
+        changedInput[f] = currentDraft[f];
+      }
+
+      if (typeof cameraApi.validateCameraConfigForm === 'function') {
+        var check = cameraApi.validateCameraConfigForm(changedInput);
+        if (!check.valid) {
+          state.settingsState.fieldErrors = check.errors || {};
+          state.settingsState.feedback = {
+            type: 'error',
+            text: (check.errors && check.errors.form) || 'Correct the highlighted camera settings errors before saving.'
+          };
+          renderDetailSettingsSection();
+          return { ok: false, reason: 'validation_error', errors: check.errors };
+        }
+      }
+
+      state.settingsState.generation += 1;
+      var myGen = state.settingsState.generation;
+      var targetCameraId = state.cameraId;
+      var ac = typeof AbortController === 'function' ? new AbortController() : null;
+      state.settingsState.abortController = ac;
+      state.settingsState.pendingSaveTargetId = targetCameraId;
+      state.settingsState.saving = true;
+      state.settingsState.fieldErrors = {};
+      state.settingsState.feedback = null;
+      setHidden('detail-settings-leave-confirm', true);
+      state.settingsState.pendingLeaveHref = null;
+      renderDetailSettingsSection();
+
+      var reqOpts = Object.assign(
+        {},
+        d.requestApi ? { requestApi: d.requestApi } : {},
+        ac ? { signal: ac.signal } : {}
+      );
+
+      var res;
+      try {
+        res = await cameraApi.updateCameraConfig(targetCameraId, changedInput, reqOpts);
+      } catch (err) {
+        var isAbortErr = Boolean(err && err.name === 'AbortError');
+        res = {
+          ok: false,
+          aborted: isAbortErr,
+          status: 0,
+          data: {
+            success: false,
+            error: {
+              code: isAbortErr ? 'REQUEST_ABORTED' : 'NETWORK_ERROR',
+              message: err && err.message ? err.message : 'Unable to reach control plane.'
+            }
+          }
+        };
+      }
+
+      if (state.disposed || myGen !== state.settingsState.generation || state.cameraId !== targetCameraId) {
+        return { ok: false, stale: true };
+      }
+
+      state.settingsState.saving = false;
+      state.settingsState.abortController = null;
+      state.settingsState.pendingSaveTargetId = '';
+
+      if (res && (res.aborted || (res.data && res.data.error && res.data.error.code === 'REQUEST_ABORTED'))) {
+        renderDetailSettingsSection();
+        return { ok: false, aborted: true };
+      }
+
+      if (res && res.ok && res.data && res.data.success) {
+        var payload = res.data.data || {};
+        var savedCam = payload.camera && typeof payload.camera === 'object' ? payload.camera : null;
+        if (savedCam && state.camera) {
+          state.camera = Object.assign({}, state.camera, savedCam, {
+            configuration: payload.configuration !== undefined ? payload.configuration : state.camera.configuration
+          });
+        }
+        var applied = payload.configurationAppliedToDevice === true;
+        var confirmed = payload.configurationConfirmedByDevice === true;
+        state.settingsState.dirty = false;
+        state.settingsState.fieldErrors = {};
+        state.settingsState.externalUpdateNotice = '';
+        state.settingsState.lastSaveOutcome = {
+          ok: true,
+          appliedToDevice: applied,
+          confirmedByDevice: confirmed,
+          timestamp: new Date().toISOString()
+        };
+        syncSettingsFromCamera(state.camera, { forceReset: true });
+        state.settingsState.feedback = {
+          type: 'success',
+          text: applied && confirmed
+            ? 'Camera settings saved and confirmed by Android device.'
+            : 'Configuration saved on ZdexCloud control plane. Android device has not confirmed applying these settings.'
+        };
+        renderLoaded();
+        await loadCameraDetails({ silent: true });
+        return { ok: true, data: payload };
+      }
+
+      var failure = classifyDetailApiFailure(res, cameraApi);
+      if (failure.kind === 'UNAUTHENTICATED') {
+        stopDetailPolling(true);
+        abortDetailCommand();
+        closeDetailCommandModal();
+        state.status = 'unauthenticated';
+        state.errorInfo = failure;
+        if (authService && typeof authService.handleSessionExpired === 'function' && !d.skipAuthRedirect) {
+          authService.handleSessionExpired(failure.message);
+        } else if (!d.skipAuthRedirect && win && win.location && typeof win.location.replace === 'function') {
+          win.location.replace('login.html');
+        }
+        renderStatePanel('unauthenticated', failure);
+        return { ok: false, fatal: true, code: failure.code };
+      }
+
+      if (failure.kind === 'NOT_FOUND') {
+        stopDetailPolling(true);
+        abortDetailCommand();
+        closeDetailCommandModal();
+        state.settingsState.dirty = false;
+        state.settingsState.pendingLeaveHref = null;
+        state.status = 'not_found';
+        state.errorInfo = failure;
+        renderStatePanel('not_found', failure);
+        return { ok: false, fatal: true, code: failure.code };
+      }
+
+      state.settingsState.feedback = { type: 'error', text: failure.message };
+      renderDetailSettingsSection();
+      return { ok: false, code: failure.code, message: failure.message };
+    }
+
+    function sanitizeLeaveHref(rawHref) {
+      if (typeof rawHref !== 'string') return 'cameras.html';
+      var trimmed = rawHref.trim();
+      if (trimmed === 'cameras.html') return 'cameras.html';
+      var prefix = 'cameras.html?cameraId=';
+      if (trimmed.indexOf(prefix) === 0) {
+        try {
+          var decoded = decodeURIComponent(trimmed.slice(prefix.length));
+          if (CAMERA_ID_REGEX.test(decoded)) {
+            return prefix + encodeURIComponent(decoded);
+          }
+        } catch (_) {}
+      }
+      return 'cameras.html';
+    }
+
+    function handleDetailNavigationAttempt(ev, href) {
+      var safeHref = sanitizeLeaveHref(href);
+      if (state.disposed || !state.settingsState.dirty) return true;
+      if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
+      state.settingsState.pendingLeaveHref = safeHref;
+      setText(
+        'detail-settings-leave-text',
+        'You have unsaved changes to camera settings. Save your edits or discard them before leaving this camera view.'
+      );
+      setHidden('detail-settings-leave-confirm', false);
+      return false;
+    }
+
+    function handleBeforeUnload(ev) {
+      if (!state.disposed && state.settingsState.dirty && ev) {
+        if (typeof ev.preventDefault === 'function') ev.preventDefault();
+        ev.returnValue = '';
+      }
+    }
+
+    function abortDetailSessions() {
+      state.sessionsState.generation += 1;
+      state.sessionsState.revokeGeneration += 1;
+      if (state.sessionsState.abortController && typeof state.sessionsState.abortController.abort === 'function') {
+        try { state.sessionsState.abortController.abort(); } catch (_) {}
+      }
+      state.sessionsState.abortController = null;
+      if (state.sessionsState.revokeAbortController && typeof state.sessionsState.revokeAbortController.abort === 'function') {
+        try { state.sessionsState.revokeAbortController.abort(); } catch (_) {}
+      }
+      state.sessionsState.revokeAbortController = null;
+      state.sessionsState.loading = false;
+      state.sessionsState.revokingSessionId = null;
+      state.sessionsState.revokeTarget = null;
+      setHidden('camera-detail-revoke-session-modal', true);
+    }
+
+    function renderDetailConnectionLayers(pres) {
+      var gridEl = byId('detail-connection-layers-grid');
+      if (!gridEl || !state.camera) return;
+      var layers = deriveCameraConnectionLayersPresentation(pres || getCurrentPresentation(), state.sessionsState);
+      gridEl.innerHTML = layers.map(function (layer) {
+        return (
+          '<article class="camera-layer-card">' +
+            '<div class="camera-layer-card-head">' +
+              '<span class="camera-layer-title">' + esc(layer.title) + '</span>' +
+              '<span class="camera-state-badge ' + esc(layer.badgeClass) + '">' + esc(layer.label) + '</span>' +
+            '</div>' +
+            '<p class="camera-layer-detail">' + esc(layer.detail) + '</p>' +
+          '</article>'
+        );
+      }).join('');
+      var sumLabel = (pres && pres.monitoring && pres.monitoring.monitoringStatus && pres.monitoring.monitoringStatus.label) || pres.availabilityLabel || 'Evaluated';
+      var sumBadge = (pres && pres.monitoring && pres.monitoring.monitoringStatus && pres.monitoring.monitoringStatus.badgeClass) || pres.availabilityBadgeClass || 'camera-state-badge--neutral';
+      setBadge('detail-connection-layers-summary', sumLabel, sumBadge);
+    }
+
+    function renderDetailSessionsSection() {
+      var ss = state.sessionsState;
+      setText('detail-sessions-active-count', String(ss.activeSessionCount || 0));
+      setText('detail-sessions-signaling-count', String(ss.signalingConnectedCount || 0));
+      setText(
+        'detail-sessions-evaluated-at',
+        ss.evaluatedAt ? ('Checked: ' + formatRelativeFallback(ss.evaluatedAt)) : 'Checked: --'
+      );
+
+      var syncBadgeText = ss.loading
+        ? 'Refreshing...'
+        : (ss.revokingSessionId
+          ? 'Revoking Session...'
+          : (ss.errorMessage
+            ? 'Read Error'
+            : (ss.activeSessionCount > 0 ? String(ss.activeSessionCount) + ' Active' : 'Standby')));
+      var syncBadgeClass = ss.loading || ss.revokingSessionId
+        ? 'camera-state-badge--warn'
+        : (ss.errorMessage
+          ? 'camera-state-badge--danger'
+          : (ss.signalingConnectedCount > 0 ? 'camera-state-badge--live' : 'camera-state-badge--neutral'));
+      setBadge('detail-sessions-sync-badge', syncBadgeText, syncBadgeClass);
+
+      var refreshBtn = byId('btn-detail-refresh-sessions');
+      if (refreshBtn) {
+        refreshBtn.disabled = Boolean(ss.loading || !state.cameraId || state.status !== 'loaded');
+      }
+
+      var fbEl = byId('detail-sessions-feedback');
+      if (fbEl) {
+        if (ss.feedback && ss.feedback.text) {
+          fbEl.textContent = ss.feedback.text;
+          fbEl.className = 'alert ' + (ss.feedback.type === 'error' ? 'alert-error' : (ss.feedback.type === 'success' ? 'alert-success' : 'alert-info'));
+          fbEl.hidden = false;
+        } else {
+          fbEl.textContent = '';
+          fbEl.hidden = true;
+        }
+      }
+
+      var pageEl = byId('detail-sessions-page-indicator');
+      var summaryEl = byId('detail-sessions-summary-text');
+      var prevBtn = byId('btn-detail-sessions-prev');
+      var nextBtn = byId('btn-detail-sessions-next');
+      if (pageEl) pageEl.textContent = 'Page ' + String(ss.page || 1);
+      if (summaryEl) {
+        summaryEl.textContent = 'Showing ' + String(ss.sessions.length) + ' of ' + String(ss.totalCount || ss.sessions.length) + ' sessions';
+      }
+      if (prevBtn) prevBtn.disabled = (ss.page || 1) <= 1 || ss.loading;
+      if (nextBtn) nextBtn.disabled = !ss.hasMore || ss.loading;
+
+      var body = byId('detail-sessions-body');
+      if (!body) return;
+
+      if (ss.loading && ss.sessions.length === 0) {
+        body.innerHTML = '<div class="camera-empty-box">Loading viewer session authorizations for this camera...</div>';
+        return;
+      }
+
+      if (ss.errorMessage && ss.sessions.length === 0) {
+        body.innerHTML = '<div class="alert alert-error">' + esc(ss.errorMessage) + '</div>';
+        return;
+      }
+
+      if (ss.sessions.length === 0) {
+        body.innerHTML =
+          '<div class="camera-empty-box">' +
+            'No viewer sessions recorded for this camera under the current filter. Enable historical sessions to inspect ended, expired, or revoked tokens.' +
+          '</div>';
+        return;
+      }
+
+      var rowsHtml = ss.sessions.map(function (sess) {
+        var row = deriveDetailSessionRowView(sess, dash);
+        var isRevokingThis = ss.revokingSessionId === row.sessionId;
+        var actionHtml = row.canRevoke
+          ? '<button type="button" class="btn btn-sm camera-btn-danger camera-session-action-btn" data-action="open-detail-revoke-session" data-session-id="' + esc(row.sessionId) + '"' + (isRevokingThis ? ' disabled' : '') + '>' +
+              (isRevokingThis ? 'Revoking...' : 'Revoke Session') +
+            '</button>'
+          : '<span class="camera-id-mono">' + esc(row.classified.label) + '</span>';
+
+        return (
+          '<tr>' +
+            '<td data-label="Session Ref"><span class="camera-id-mono">' + esc(row.sessionRef) + '</span><div class="form-helper">DB: ' + esc(row.dbStatus) + '</div></td>' +
+            '<td data-label="Session &amp; Signaling State">' +
+              '<span class="camera-state-badge ' + esc(row.classified.badgeClass) + '">' + esc(row.classified.label) + '</span>' +
+              '<div class="form-helper">' + esc(row.signalingText) + '</div>' +
+            '</td>' +
+            '<td data-label="Transport"><span class="camera-id-mono">' + esc(row.transportText) + '</span></td>' +
+            '<td data-label="Created"><span class="camera-id-mono">' + esc(row.createdText) + '</span></td>' +
+            '<td data-label="Last Signaling Activity"><span class="camera-id-mono">' + esc(row.activityText) + '</span></td>' +
+            '<td data-label="Expires / Termination"><div>' + esc(row.expiresText) + '</div><div class="form-helper">' + esc(row.terminationText) + '</div></td>' +
+            '<td data-label="Action" class="camera-table-action-cell camera-session-action-cell">' + actionHtml + '</td>' +
+          '</tr>'
+        );
+      }).join('');
+
+      body.innerHTML =
+        '<div class="camera-table-wrap">' +
+          '<table class="camera-data-table">' +
+            '<thead>' +
+              '<tr>' +
+                '<th>Session Ref</th>' +
+                '<th>Session &amp; Signaling State</th>' +
+                '<th>Transport</th>' +
+                '<th>Created</th>' +
+                '<th>Last Signaling Activity</th>' +
+                '<th>Expires / Termination</th>' +
+                '<th>Action</th>' +
+              '</tr>' +
+            '</thead>' +
+            '<tbody>' + rowsHtml + '</tbody>' +
+          '</table>' +
+        '</div>';
+    }
+
+    async function loadCameraSessions(loadOpts) {
+      if (state.disposed || !state.cameraId || !cameraApi || typeof cameraApi.listViewingSessions !== 'function') {
+        return { ok: false, reason: 'unavailable' };
+      }
+
+      var opts = loadOpts || {};
+      var silent = Boolean(opts.silent);
+      var targetCameraId = state.cameraId;
+      var switched = Boolean(state.sessionsState.loadedCameraId && state.sessionsState.loadedCameraId !== targetCameraId);
+
+      if (switched) {
+        state.sessionsState.sessions = [];
+        state.sessionsState.totalCount = 0;
+        state.sessionsState.activeSessionCount = 0;
+        state.sessionsState.signalingConnectedCount = 0;
+        state.sessionsState.evaluatedAt = null;
+        state.sessionsState.feedback = null;
+        state.sessionsState.page = 1;
+      }
+      state.sessionsState.loadedCameraId = targetCameraId;
+
+      if (state.sessionsState.abortController && typeof state.sessionsState.abortController.abort === 'function') {
+        try { state.sessionsState.abortController.abort(); } catch (_) {}
+      }
+      state.sessionsState.generation += 1;
+      var myGen = state.sessionsState.generation;
+      var startMutationSeq = state.sessionsState.mutationSeq;
+      var ac = !opts.signal && typeof AbortController === 'function' ? new AbortController() : null;
+      state.sessionsState.abortController = ac;
+      var activeSignal = opts.signal || (ac ? ac.signal : null);
+
+      if (!silent || switched) {
+        state.sessionsState.loading = true;
+        state.sessionsState.errorMessage = '';
+        renderDetailSessionsSection();
+        if (state.camera) renderDetailConnectionLayers();
+      }
+
+      var query = {
+        cameraId: targetCameraId,
+        status: state.sessionsState.statusFilter || undefined,
+        includeInactive: state.sessionsState.includeInactive,
+        page: state.sessionsState.page,
+        limit: state.sessionsState.limit
+      };
+      var reqOpts = Object.assign(
+        {},
+        d.requestApi ? { requestApi: d.requestApi } : {},
+        activeSignal ? { signal: activeSignal } : {}
+      );
+
+      var res;
+      try {
+        res = await cameraApi.listViewingSessions(query, reqOpts);
+      } catch (err) {
+        var isAborted = Boolean(err && err.name === 'AbortError');
+        res = {
+          ok: false,
+          aborted: isAborted,
+          status: 0,
+          data: {
+            success: false,
+            error: {
+              code: isAborted ? 'REQUEST_ABORTED' : 'NETWORK_ERROR',
+              message: err && err.message ? err.message : 'Unable to load viewer sessions.'
+            }
+          }
+        };
+      }
+
+      if (
+        state.disposed ||
+        myGen !== state.sessionsState.generation ||
+        state.cameraId !== targetCameraId ||
+        startMutationSeq < state.sessionsState.mutationSeq
+      ) {
+        return { ok: false, stale: true };
+      }
+
+      state.sessionsState.abortController = null;
+      state.sessionsState.loading = false;
+
+      if (res && (res.aborted || (res.data && res.data.error && res.data.error.code === 'REQUEST_ABORTED'))) {
+        renderDetailSessionsSection();
+        return { ok: false, aborted: true };
+      }
+
+      if (res && res.ok && res.data && res.data.success && res.data.data) {
+        var payload = res.data.data;
+        state.sessionsState.sessions = Array.isArray(payload.sessions) ? payload.sessions : [];
+        state.sessionsState.totalCount = typeof payload.totalCount === 'number' ? payload.totalCount : state.sessionsState.sessions.length;
+        state.sessionsState.activeSessionCount = typeof payload.activeSessionCount === 'number' ? payload.activeSessionCount : 0;
+        state.sessionsState.signalingConnectedCount = typeof payload.signalingConnectedCount === 'number' ? payload.signalingConnectedCount : 0;
+        state.sessionsState.hasMore = Boolean(payload.hasMore);
+        state.sessionsState.evaluatedAt = payload.evaluatedAt || new Date().toISOString();
+        state.sessionsState.errorMessage = '';
+        renderDetailSessionsSection();
+        if (state.camera) renderDetailConnectionLayers();
+        return { ok: true, data: payload };
+      }
+
+      var failure = classifyDetailApiFailure(res, cameraApi);
+      if (failure.kind === 'UNAUTHENTICATED') {
+        stopDetailPolling(true);
+        abortDetailSessions();
+        state.status = 'unauthenticated';
+        state.errorInfo = failure;
+        if (authService && typeof authService.handleSessionExpired === 'function' && !d.skipAuthRedirect) {
+          authService.handleSessionExpired(failure.message);
+        } else if (!d.skipAuthRedirect && win && win.location && typeof win.location.replace === 'function') {
+          win.location.replace('login.html');
+        }
+        renderStatePanel('unauthenticated', failure);
+        return { ok: false, fatal: true, code: failure.code };
+      }
+
+      state.sessionsState.errorMessage = failure.message;
+      renderDetailSessionsSection();
+      if (state.camera) renderDetailConnectionLayers();
+      return { ok: false, code: failure.code, message: failure.message };
+    }
+
+    function findDetailSessionById(sessionId) {
+      var list = state.sessionsState.sessions || [];
+      for (var i = 0; i < list.length; i += 1) {
+        if (list[i] && list[i].sessionId === sessionId) return list[i];
+      }
+      return null;
+    }
+
+    function openDetailRevokeModal(sessionId) {
+      if (state.disposed || state.status !== 'loaded' || !state.camera) return false;
+      var target = findDetailSessionById(sessionId);
+      if (!target || (target.cameraId && target.cameraId !== state.cameraId)) {
+        return false;
+      }
+      var view = deriveDetailSessionRowView(target, dash);
+      if (!view.canRevoke) {
+        state.sessionsState.feedback = {
+          type: 'info',
+          text: 'Session ' + view.sessionRef + ' is already terminal (' + view.classified.label + ') and cannot be revoked.'
+        };
+        renderDetailSessionsSection();
+        return false;
+      }
+
+      state.sessionsState.revokeGeneration += 1;
+      state.sessionsState.revokeTarget = target;
+      setText('detail-revoke-session-camera', (state.camera && state.camera.cameraName) || state.cameraId);
+      setText('detail-revoke-session-ref', view.sessionRef);
+      setText('detail-revoke-session-state', view.classified.label + ' (' + view.dbStatus + ')');
+      setText('detail-revoke-session-expires', view.expiresText);
+
+      var reasonEl = byId('detail-revoke-reason-input');
+      if (reasonEl) reasonEl.value = 'REVOKED_BY_OWNER';
+      var errEl = byId('detail-revoke-session-error');
+      if (errEl) {
+        errEl.hidden = true;
+        errEl.textContent = '';
+      }
+      var confirmBtn = byId('btn-detail-revoke-confirm');
+      if (confirmBtn) {
+        confirmBtn.disabled = false;
+        confirmBtn.textContent = 'Confirm Revoke Session';
+      }
+      setHidden('camera-detail-revoke-session-modal', false);
+      return true;
+    }
+
+    function closeDetailRevokeModal() {
+      state.sessionsState.revokeGeneration += 1;
+      if (state.sessionsState.revokeAbortController && typeof state.sessionsState.revokeAbortController.abort === 'function') {
+        try { state.sessionsState.revokeAbortController.abort(); } catch (_) {}
+      }
+      state.sessionsState.revokeAbortController = null;
+      state.sessionsState.revokingSessionId = null;
+      state.sessionsState.revokeTarget = null;
+      var errEl = byId('detail-revoke-session-error');
+      if (errEl) {
+        errEl.hidden = true;
+        errEl.textContent = '';
+      }
+      var confirmBtn = byId('btn-detail-revoke-confirm');
+      if (confirmBtn) {
+        confirmBtn.disabled = false;
+        confirmBtn.textContent = 'Confirm Revoke Session';
+      }
+      setHidden('camera-detail-revoke-session-modal', true);
+    }
+
+    async function confirmDetailRevokeSession() {
+      var target = state.sessionsState.revokeTarget;
+      if (state.disposed || !target || !state.cameraId || !cameraApi || typeof cameraApi.revokeViewingSession !== 'function') {
+        return { ok: false, reason: 'not_ready' };
+      }
+      if (state.sessionsState.revokingSessionId) {
+        return { ok: false, reason: 'already_in_flight' };
+      }
+
+      var targetCameraId = state.cameraId;
+      var targetSessionId = target.sessionId;
+      var targetRef = deriveDetailSessionRowView(target, dash).sessionRef;
+      var reasonEl = byId('detail-revoke-reason-input');
+      var reason = reasonEl && String(reasonEl.value || '').trim() ? String(reasonEl.value).trim() : 'REVOKED_BY_OWNER';
+
+      state.sessionsState.revokeGeneration += 1;
+      var myRevokeGen = state.sessionsState.revokeGeneration;
+      var ac = typeof AbortController === 'function' ? new AbortController() : null;
+      state.sessionsState.revokeAbortController = ac;
+      state.sessionsState.revokingSessionId = targetSessionId;
+
+      var confirmBtn = byId('btn-detail-revoke-confirm');
+      var errEl = byId('detail-revoke-session-error');
+      if (confirmBtn) {
+        confirmBtn.disabled = true;
+        confirmBtn.textContent = 'Revoking...';
+      }
+      if (errEl) {
+        errEl.hidden = true;
+        errEl.textContent = '';
+      }
+      renderDetailSessionsSection();
+
+      var reqOpts = Object.assign(
+        {},
+        d.requestApi ? { requestApi: d.requestApi } : {},
+        ac ? { signal: ac.signal } : {}
+      );
+
+      var res;
+      try {
+        res = await cameraApi.revokeViewingSession(targetCameraId, targetSessionId, reason, reqOpts);
+      } catch (err) {
+        var isAbortErr = Boolean(err && err.name === 'AbortError');
+        res = {
+          ok: false,
+          aborted: isAbortErr,
+          status: 0,
+          data: {
+            success: false,
+            error: {
+              code: isAbortErr ? 'REQUEST_ABORTED' : 'NETWORK_ERROR',
+              message: err && err.message ? err.message : 'Unable to reach control plane.'
+            }
+          }
+        };
+      }
+
+      if (state.disposed || myRevokeGen !== state.sessionsState.revokeGeneration || state.cameraId !== targetCameraId) {
+        return { ok: false, stale: true };
+      }
+
+      state.sessionsState.revokingSessionId = null;
+      state.sessionsState.revokeAbortController = null;
+
+      if (res && (res.aborted || (res.data && res.data.error && res.data.error.code === 'REQUEST_ABORTED'))) {
+        if (confirmBtn) {
+          confirmBtn.disabled = false;
+          confirmBtn.textContent = 'Confirm Revoke Session';
+        }
+        renderDetailSessionsSection();
+        return { ok: false, aborted: true };
+      }
+
+      if (res && res.ok && res.data && res.data.success) {
+        var payload = res.data.data || {};
+        state.sessionsState.mutationSeq += 1;
+        closeDetailRevokeModal();
+        if (payload.alreadyRevoked) {
+          state.sessionsState.feedback = {
+            type: 'info',
+            text: 'Session ' + targetRef + ' was already revoked on server.'
+          };
+        } else if (payload.alreadyEnded) {
+          state.sessionsState.feedback = {
+            type: 'info',
+            text: 'Session ' + targetRef + ' had already terminated (' + String(payload.status || 'ENDED') + '); historical state preserved.'
+          };
+        } else {
+          state.sessionsState.feedback = {
+            type: 'success',
+            text: 'Session ' + targetRef + ' revoked cleanly. Other viewers and Android camera capture remain unaffected.'
+          };
+        }
+        await loadCameraSessions({ silent: true });
+        await loadCameraDetails({ silent: true, skipSessions: true });
+        return { ok: true, data: payload };
+      }
+
+      var failure = classifyDetailApiFailure(res, cameraApi);
+      if (failure.kind === 'UNAUTHENTICATED') {
+        stopDetailPolling(true);
+        abortDetailSessions();
+        state.status = 'unauthenticated';
+        state.errorInfo = failure;
+        if (authService && typeof authService.handleSessionExpired === 'function' && !d.skipAuthRedirect) {
+          authService.handleSessionExpired(failure.message);
+        } else if (!d.skipAuthRedirect && win && win.location && typeof win.location.replace === 'function') {
+          win.location.replace('login.html');
+        }
+        renderStatePanel('unauthenticated', failure);
+        return { ok: false, fatal: true, code: failure.code };
+      }
+
+      if (errEl) {
+        errEl.textContent = failure.message;
+        errEl.hidden = false;
+      }
+      if (confirmBtn) {
+        confirmBtn.disabled = false;
+        confirmBtn.textContent = 'Confirm Revoke Session';
+      }
+      renderDetailSessionsSection();
+      return { ok: false, code: failure.code, message: failure.message };
     }
 
     function closeDetailCommandModal() {
@@ -989,6 +2213,9 @@
       setText('detail-truth-text', pres.playbackTruthNotice);
       updateDetailMonitoringBar(pres);
       renderDetailCommandControls(pres);
+      renderDetailSettingsSection(pres);
+      renderDetailConnectionLayers(pres);
+      renderDetailSessionsSection();
 
       var openLiveLink = byId('detail-open-live-link');
       if (openLiveLink && pres.cameraId) {
@@ -1045,6 +2272,8 @@
       var parsed = parseCameraIdFromSearch(searchStr);
       state.cameraId = parsed.cameraId;
       if (!silent) {
+        abortDetailSettings();
+        abortDetailSessions();
         state.camera = null;
         state.statusData = null;
         state.signalingData = null;
@@ -1205,6 +2434,7 @@
       }
 
       state.camera = detailsRes.data.data.camera;
+      syncSettingsFromCamera(state.camera, { forceReset: !silent });
       state.supplementaryNotices = notices;
       state.status = 'loaded';
       state.errorInfo = null;
@@ -1214,6 +2444,9 @@
         state.monitorState.consecutiveFailures = 0;
       }
       renderLoaded();
+      if (!opts.skipSessions && typeof cameraApi.listViewingSessions === 'function') {
+        await loadCameraSessions({ silent: silent, signal: externalSignal });
+      }
       if (!silent) {
         ensureDetailPollerStarted();
       }
@@ -1276,8 +2509,103 @@
       on(byId('btn-detail-cmd-cancel'), 'click', closeDetailCommandModal);
       on(byId('btn-detail-cmd-close'), 'click', closeDetailCommandModal);
 
+      on(byId('btn-detail-refresh-sessions'), 'click', function () {
+        void loadCameraSessions({ silent: false });
+      });
+      on(byId('detail-sessions-status-filter'), 'change', function () {
+        var el = byId('detail-sessions-status-filter');
+        state.sessionsState.statusFilter = el ? String(el.value || '') : '';
+        state.sessionsState.page = 1;
+        void loadCameraSessions({ silent: false });
+      });
+      on(byId('detail-sessions-include-inactive'), 'change', function () {
+        var el = byId('detail-sessions-include-inactive');
+        state.sessionsState.includeInactive = Boolean(el && el.checked);
+        state.sessionsState.page = 1;
+        void loadCameraSessions({ silent: false });
+      });
+      on(byId('btn-detail-sessions-prev'), 'click', function () {
+        if ((state.sessionsState.page || 1) > 1 && !state.sessionsState.loading) {
+          state.sessionsState.page -= 1;
+          void loadCameraSessions({ silent: false });
+        }
+      });
+      on(byId('btn-detail-sessions-next'), 'click', function () {
+        if (state.sessionsState.hasMore && !state.sessionsState.loading) {
+          state.sessionsState.page += 1;
+          void loadCameraSessions({ silent: false });
+        }
+      });
+      on(byId('detail-sessions-body'), 'click', function (ev) {
+        var target = ev && ev.target && ev.target.closest ? ev.target.closest('[data-action="open-detail-revoke-session"]') : null;
+        if (!target) return;
+        var sid = target.getAttribute('data-session-id');
+        if (sid) openDetailRevokeModal(sid);
+      });
+      on(byId('btn-detail-revoke-confirm'), 'click', function () {
+        void confirmDetailRevokeSession();
+      });
+      on(byId('btn-detail-revoke-cancel'), 'click', closeDetailRevokeModal);
+      on(byId('btn-detail-revoke-close'), 'click', closeDetailRevokeModal);
+
+      on(byId('detail-settings-form'), 'submit', function (ev) {
+        void saveCameraSettings(ev);
+      });
+      on(byId('detail-setting-camera-name'), 'input', function () {
+        onSettingsInputChange('cameraName');
+      });
+      on(byId('detail-setting-lens'), 'change', function () {
+        onSettingsInputChange('lensFacing');
+      });
+      on(byId('detail-setting-resolution'), 'change', function () {
+        onSettingsInputChange('resolution');
+      });
+      on(byId('detail-setting-fps'), 'input', function () {
+        onSettingsInputChange('fps');
+      });
+      on(byId('btn-detail-fps-15'), 'click', function () {
+        setSettingsDraftField('fps', 15);
+      });
+      on(byId('btn-detail-fps-30'), 'click', function () {
+        setSettingsDraftField('fps', 30);
+      });
+      on(byId('btn-detail-settings-cancel'), 'click', function () {
+        cancelSettingsEdits();
+      });
+      on(byId('btn-detail-settings-stay'), 'click', function () {
+        state.settingsState.pendingLeaveHref = null;
+        setHidden('detail-settings-leave-confirm', true);
+      });
+      on(byId('btn-detail-settings-discard-leave'), 'click', function () {
+        var dest = sanitizeLeaveHref(state.settingsState.pendingLeaveHref);
+        cancelSettingsEdits();
+        if (win && win.location && typeof win.location.assign === 'function') {
+          win.location.assign(dest);
+        } else if (win && win.location) {
+          win.location.href = dest;
+        }
+      });
+
+      var backBtn = byId('btn-back-to-cameras');
+      if (backBtn) {
+        on(backBtn, 'click', function (ev) {
+          handleDetailNavigationAttempt(ev, backBtn.getAttribute('href') || 'cameras.html');
+        });
+      }
+      var liveLinkBtn = byId('detail-open-live-link');
+      if (liveLinkBtn) {
+        on(liveLinkBtn, 'click', function (ev) {
+          handleDetailNavigationAttempt(ev, liveLinkBtn.getAttribute('href') || 'cameras.html');
+        });
+      }
+
       on(doc, 'keydown', function (ev) {
         if (ev && ev.key === 'Escape') {
+          var revokeModalEl = byId('camera-detail-revoke-session-modal');
+          if (revokeModalEl && !revokeModalEl.hidden) {
+            closeDetailRevokeModal();
+            return;
+          }
           var modalEl = byId('camera-detail-command-modal');
           if (modalEl && !modalEl.hidden) {
             closeDetailCommandModal();
@@ -1287,16 +2615,21 @@
 
       if (win && typeof win.addEventListener === 'function') {
         on(win, 'pagehide', dispose);
-        on(win, 'beforeunload', dispose);
+        on(win, 'beforeunload', handleBeforeUnload);
         on(win, 'zdex:auth-session-ended', function () {
           stopDetailPolling(true);
           abortDetailCommand();
+          abortDetailSettings();
+          abortDetailSessions();
           closeDetailCommandModal();
           state.requestGeneration += 1;
           cancelActiveRequests();
           updateDetailMonitoringBar(state.camera ? getCurrentPresentation() : null);
           if (state.camera) {
             renderDetailCommandControls(getCurrentPresentation());
+            renderDetailSettingsSection(getCurrentPresentation());
+            renderDetailConnectionLayers(getCurrentPresentation());
+            renderDetailSessionsSection();
           }
         });
       }
@@ -1308,6 +2641,8 @@
       state.requestGeneration += 1;
       stopDetailPolling(false);
       abortDetailCommand();
+      abortDetailSettings();
+      abortDetailSessions();
       closeDetailCommandModal();
       cancelActiveRequests();
       while (unbindCallbacks.length > 0) {
@@ -1350,6 +2685,14 @@
       openCommandModal: openDetailCommandModal,
       closeCommandModal: closeDetailCommandModal,
       confirmCommand: confirmDetailCameraCommand,
+      setSettingsDraftField: setSettingsDraftField,
+      saveSettings: saveCameraSettings,
+      cancelSettings: cancelSettingsEdits,
+      attemptNavigate: handleDetailNavigationAttempt,
+      refreshSessions: loadCameraSessions,
+      openRevokeSessionModal: openDetailRevokeModal,
+      closeRevokeSessionModal: closeDetailRevokeModal,
+      confirmRevokeSession: confirmDetailRevokeSession,
       getState: function () { return state; }
     };
   }
@@ -1370,7 +2713,11 @@
     parseCameraIdFromSearch: parseCameraIdFromSearch,
     classifyDetailApiFailure: classifyDetailApiFailure,
     formatIsoTimestamp: formatIsoTimestamp,
+    extractSavedCameraConfig: extractSavedCameraConfig,
     deriveCameraDetailPresentation: deriveCameraDetailPresentation,
+    deriveCameraSettingsPresentation: deriveCameraSettingsPresentation,
+    deriveDetailSessionRowView: deriveDetailSessionRowView,
+    deriveCameraConnectionLayersPresentation: deriveCameraConnectionLayersPresentation,
     renderKvListHtml: renderKvListHtml,
     createCameraDetailsController: createCameraDetailsController
   };

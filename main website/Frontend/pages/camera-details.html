@@ -445,6 +445,188 @@
             <dl class="camera-detail-kv-list" id="detail-subscription-list"></dl>
           </article>
 
+          <!-- PHASE 23.8: CAMERA CONFIGURATION AND SETTINGS INTERFACE -->
+          <section class="camera-detail-card camera-detail-card--wide camera-settings-section" id="detail-settings-section" aria-labelledby="detail-settings-title">
+            <div class="camera-settings-header">
+              <div>
+                <h3 class="camera-detail-card-title" id="detail-settings-title">Camera Configuration &amp; Settings</h3>
+                <p class="camera-detail-card-desc">Compare control-plane saved settings against device-reported state and update supported camera preferences.</p>
+              </div>
+              <span class="camera-state-badge camera-state-badge--neutral" id="detail-settings-state-badge">Saved (Unconfirmed by Device)</span>
+            </div>
+
+            <div id="detail-settings-availability-note" class="camera-settings-truth-box" role="status">
+              Checking backend control-plane configuration and Android device confirmation boundaries.
+            </div>
+
+            <div class="camera-settings-comparison-grid" id="detail-settings-comparison" aria-label="Saved versus Device-Reported Configuration">
+              <div class="camera-settings-compare-item">
+                <div class="camera-settings-compare-label">Camera Name (Saved)</div>
+                <div class="camera-settings-compare-val" id="detail-setting-saved-name">--</div>
+                <div class="camera-settings-compare-sub" id="detail-setting-saved-updated">Last saved: --</div>
+              </div>
+              <div class="camera-settings-compare-item">
+                <div class="camera-settings-compare-label">Camera Lens</div>
+                <div class="camera-settings-compare-val" id="detail-setting-saved-lens">Saved: --</div>
+                <div class="camera-settings-compare-sub" id="detail-setting-reported-lens">Device applied: Not reported</div>
+              </div>
+              <div class="camera-settings-compare-item">
+                <div class="camera-settings-compare-label">Video Resolution</div>
+                <div class="camera-settings-compare-val" id="detail-setting-saved-resolution">Saved: --</div>
+                <div class="camera-settings-compare-sub" id="detail-setting-reported-resolution">Device applied: Not reported</div>
+              </div>
+              <div class="camera-settings-compare-item">
+                <div class="camera-settings-compare-label">Frame Rate &amp; Capabilities</div>
+                <div class="camera-settings-compare-val" id="detail-setting-saved-fps">Saved: --</div>
+                <div class="camera-settings-compare-sub" id="detail-setting-reported-fps">Device applied: Not reported</div>
+                <div class="camera-settings-compare-sub" id="detail-setting-capability-status">Hardware capabilities: Unverified remotely</div>
+              </div>
+            </div>
+
+            <form id="detail-settings-form" class="camera-settings-form" novalidate>
+              <div class="camera-settings-fields-grid">
+                <div class="camera-settings-field">
+                  <label class="form-label" for="detail-setting-camera-name">Camera Name</label>
+                  <input type="text" id="detail-setting-camera-name" class="form-input camera-settings-input" maxlength="64" required aria-describedby="detail-setting-camera-name-hint detail-setting-camera-name-error">
+                  <p class="camera-settings-hint" id="detail-setting-camera-name-hint">1 to 64 characters. Updates this camera record only.</p>
+                  <p class="camera-field-error" id="detail-setting-camera-name-error" role="alert" hidden></p>
+                </div>
+
+                <div class="camera-settings-field">
+                  <label class="form-label" for="detail-setting-lens">Camera Lens Preference</label>
+                  <select id="detail-setting-lens" class="form-select camera-settings-input" aria-describedby="detail-setting-lens-hint detail-setting-lens-error">
+                    <option value="BACK">Back Camera (BACK)</option>
+                    <option value="FRONT">Front Camera (FRONT)</option>
+                  </select>
+                  <p class="camera-settings-hint" id="detail-setting-lens-hint">Capability unverified remotely: Android checks physical front and back sensors locally.</p>
+                  <p class="camera-field-error" id="detail-setting-lens-error" role="alert" hidden></p>
+                </div>
+
+                <div class="camera-settings-field">
+                  <label class="form-label" for="detail-setting-resolution">Video Resolution Preference</label>
+                  <select id="detail-setting-resolution" class="form-select camera-settings-input" aria-describedby="detail-setting-resolution-hint detail-setting-resolution-error">
+                    <option value="360p">360p (Bandwidth Saver)</option>
+                    <option value="480p">480p (Standard)</option>
+                    <option value="720p">720p (HD Default)</option>
+                    <option value="1080p">1080p (Full HD)</option>
+                  </select>
+                  <p class="camera-settings-hint" id="detail-setting-resolution-hint">Capability unverified remotely: not all Android sensors support 1080p with every FPS target.</p>
+                  <p class="camera-field-error" id="detail-setting-resolution-error" role="alert" hidden></p>
+                </div>
+
+                <div class="camera-settings-field">
+                  <label class="form-label" for="detail-setting-fps">Target Frame Rate (5 to 30 FPS)</label>
+                  <div class="camera-fps-control-row">
+                    <input type="number" id="detail-setting-fps" class="form-input camera-settings-input" min="5" max="30" step="1" required aria-describedby="detail-setting-fps-hint detail-setting-fps-error">
+                    <button type="button" id="btn-detail-fps-15" class="btn btn-secondary btn-sm camera-fps-preset-btn" data-fps-preset="15">15 FPS</button>
+                    <button type="button" id="btn-detail-fps-30" class="btn btn-secondary btn-sm camera-fps-preset-btn" data-fps-preset="30">30 FPS</button>
+                  </div>
+                  <p class="camera-settings-hint" id="detail-setting-fps-hint">Control plane accepts integer 5 to 30 FPS; Phase 21.6 Android baseline uses 15 or 30 FPS presets gated by Camera2 AE ranges.</p>
+                  <p class="camera-field-error" id="detail-setting-fps-error" role="alert" hidden></p>
+                </div>
+              </div>
+
+              <div class="camera-settings-readonly-box" id="detail-setting-audio-readonly">
+                <div class="camera-settings-readonly-head">
+                  <span class="camera-settings-readonly-title">Microphone Audio Capture (V1)</span>
+                  <span class="camera-state-badge camera-state-badge--neutral" id="detail-setting-audio-badge">Unavailable in V1</span>
+                </div>
+                <p class="camera-settings-hint" id="detail-setting-audio-note">
+                  Disabled (Video-Only V1 Transport). Android CameraCaptureEngine and WebRTC V1 transmit H.264 video only; no operational audio capture pipeline exists.
+                </p>
+              </div>
+
+              <div id="detail-settings-feedback" class="alert alert-info" role="status" hidden></div>
+
+              <div id="detail-settings-leave-confirm" class="camera-inline-confirm" role="alert" hidden>
+                <p class="camera-inline-confirm-text" id="detail-settings-leave-text">
+                  You have unsaved camera setting changes. Save your edits or discard them before leaving this camera view.
+                </p>
+                <div class="camera-inline-confirm-actions">
+                  <button type="button" id="btn-detail-settings-stay" class="btn btn-secondary btn-sm">Keep Editing</button>
+                  <button type="button" id="btn-detail-settings-discard-leave" class="btn btn-sm camera-btn-danger">Discard &amp; Leave</button>
+                </div>
+              </div>
+
+              <div class="camera-settings-actions" id="detail-settings-actions">
+                <span class="camera-settings-dirty-indicator" id="detail-settings-dirty-indicator">No unsaved changes</span>
+                <div class="camera-settings-action-btns">
+                  <button type="button" id="btn-detail-settings-cancel" class="btn btn-secondary" disabled>Cancel</button>
+                  <button type="submit" id="btn-detail-settings-save" class="btn btn-primary" disabled>Save Settings</button>
+                </div>
+              </div>
+            </form>
+          </section>
+
+          <!-- PHASE 23.9: 6-LAYER CONNECTION STATUS BREAKDOWN -->
+          <section class="camera-detail-card camera-detail-card--wide camera-connection-layers-section" id="detail-connection-layers-section" aria-labelledby="detail-connection-layers-title">
+            <div class="camera-detail-sessions-header">
+              <div>
+                <h3 class="camera-detail-card-title" id="detail-connection-layers-title">Connection Status Architecture</h3>
+                <p class="camera-detail-card-desc">Six independent connection layers evaluated without collapsing signaling or session authorizations into live media playback.</p>
+              </div>
+              <span class="camera-state-badge camera-state-badge--neutral" id="detail-connection-layers-summary">Inspecting layers</span>
+            </div>
+            <div class="camera-layers-grid" id="detail-connection-layers-grid" aria-label="Six Connection Status Layers"></div>
+          </section>
+
+          <!-- PHASE 23.9: VIEWER SESSIONS & REMOTE SESSION REVOCATION -->
+          <section class="camera-detail-card camera-detail-card--wide camera-detail-sessions-section" id="detail-sessions-section" aria-labelledby="detail-sessions-title">
+            <div class="camera-detail-sessions-header">
+              <div>
+                <h3 class="camera-detail-card-title" id="detail-sessions-title">Viewer Sessions</h3>
+                <p class="camera-detail-card-desc">Inspect active and historical viewer authorizations for this camera. Signaling checks reflect this API node only and never confirm browser video frames.</p>
+              </div>
+              <div class="camera-detail-sessions-actions">
+                <span class="camera-state-badge camera-state-badge--neutral" id="detail-sessions-sync-badge">Standby</span>
+                <button type="button" id="btn-detail-refresh-sessions" class="btn btn-secondary btn-sm camera-session-btn">Refresh Sessions</button>
+              </div>
+            </div>
+
+            <div class="camera-detail-sessions-metrics" id="detail-sessions-metrics">
+              <span class="camera-monitoring-pill">Active Authorizations: <strong id="detail-sessions-active-count">0</strong></span>
+              <span class="camera-monitoring-pill">Local Signaling WS Attached: <strong id="detail-sessions-signaling-count">0</strong></span>
+              <span class="camera-monitoring-pill" id="detail-sessions-evaluated-at">Checked: --</span>
+              <span class="camera-monitoring-scope-note" id="detail-sessions-scope-note">Signaling scope: LOCAL_PROCESS (this API instance only)</span>
+            </div>
+
+            <div class="camera-detail-sessions-toolbar" id="detail-sessions-controls">
+              <div class="camera-detail-sessions-filter-group">
+                <label class="form-label" for="detail-sessions-status-filter">Session Status</label>
+                <select id="detail-sessions-status-filter" class="form-select camera-session-select">
+                  <option value="">All Active Authorizations</option>
+                  <option value="INITIATED">INITIATED</option>
+                  <option value="NEGOTIATING">NEGOTIATING</option>
+                  <option value="ACTIVE">ACTIVE</option>
+                  <option value="REVOKED">REVOKED</option>
+                  <option value="TIMED_OUT">TIMED_OUT</option>
+                  <option value="ENDED">ENDED</option>
+                  <option value="FAILED">FAILED</option>
+                </select>
+              </div>
+
+              <label class="camera-session-checkbox-label" for="detail-sessions-include-inactive">
+                <input type="checkbox" id="detail-sessions-include-inactive">
+                <span>Include expired, revoked, and ended sessions</span>
+              </label>
+            </div>
+
+            <div id="detail-sessions-feedback" class="alert alert-info" role="status" hidden></div>
+
+            <div id="detail-sessions-body" aria-live="polite">
+              <div class="camera-empty-box">Loading viewer sessions for this camera...</div>
+            </div>
+
+            <div class="camera-pagination-bar" id="detail-sessions-pagination">
+              <span class="camera-monitoring-sync-text" id="detail-sessions-summary-text">Showing 0 sessions</span>
+              <div class="camera-pagination-actions">
+                <button type="button" id="btn-detail-sessions-prev" class="btn btn-secondary btn-sm camera-session-btn" disabled>Previous</button>
+                <span class="camera-monitoring-pill" id="detail-sessions-page-indicator">Page 1</span>
+                <button type="button" id="btn-detail-sessions-next" class="btn btn-secondary btn-sm camera-session-btn" disabled>Next</button>
+              </div>
+            </div>
+          </section>
+
         </section>
 
       </div>
@@ -584,6 +766,61 @@
       <div class="camera-modal-footer">
         <button type="button" class="btn btn-secondary" id="btn-detail-cmd-cancel" style="min-height: 44px;">Cancel</button>
         <button type="button" class="btn btn-primary" id="btn-detail-cmd-confirm" style="min-height: 44px;">Confirm Command</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===================================================================== -->
+  <!-- MODAL: INDIVIDUAL VIEWER SESSION REVOCATION (PHASE 23.9)              -->
+  <!-- ===================================================================== -->
+  <div class="camera-modal-backdrop" id="camera-detail-revoke-session-modal" hidden role="dialog" aria-modal="true" aria-labelledby="detail-revoke-modal-title">
+    <div class="camera-modal-dialog">
+      <div class="camera-modal-header">
+        <div>
+          <h2 class="camera-modal-title" id="detail-revoke-modal-title">Revoke Viewer Session</h2>
+          <p class="camera-modal-desc">Immediately terminate this single viewer authorization and any attached signaling socket.</p>
+        </div>
+        <button type="button" class="camera-close-btn" id="btn-detail-revoke-close" aria-label="Close session revocation dialog">
+          <svg class="icon icon-md" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
+        </button>
+      </div>
+
+      <div class="camera-truth-panel">
+        <div class="camera-truth-row">
+          <span class="camera-truth-label">Camera</span>
+          <span class="camera-truth-value" id="detail-revoke-session-camera">--</span>
+        </div>
+        <div class="camera-truth-row">
+          <span class="camera-truth-label">Session Ref</span>
+          <span class="camera-truth-value" id="detail-revoke-session-ref">--</span>
+        </div>
+        <div class="camera-truth-row">
+          <span class="camera-truth-label">Current State</span>
+          <span class="camera-truth-value" id="detail-revoke-session-state">--</span>
+        </div>
+        <div class="camera-truth-row">
+          <span class="camera-truth-label">Expires At</span>
+          <span class="camera-truth-value" id="detail-revoke-session-expires">--</span>
+        </div>
+      </div>
+
+      <div class="form-group">
+        <label class="form-label" for="detail-revoke-reason-input">Revocation Reason (Optional)</label>
+        <input type="text" id="detail-revoke-reason-input" class="form-input camera-settings-input" maxlength="128" value="REVOKED_BY_OWNER" placeholder="REVOKED_BY_OWNER">
+      </div>
+
+      <div id="detail-revoke-modal-warning" class="alert alert-warning" style="margin-bottom: var(--space-md);">
+        Revoking ends only this selected viewer session. Other active viewer sessions, Android Camera capture, sibling cameras, and Storage remain unaffected.
+      </div>
+
+      <div id="detail-revoke-session-error" class="alert alert-error" hidden></div>
+
+      <div class="camera-modal-footer">
+        <button type="button" class="btn btn-secondary" id="btn-detail-revoke-cancel" style="min-height: 44px;">Cancel</button>
+        <button type="button" class="btn btn-sm camera-btn-danger" id="btn-detail-revoke-confirm" style="min-height: 44px;">Confirm Revoke Session</button>
       </div>
     </div>
   </div>

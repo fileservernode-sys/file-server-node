@@ -1690,11 +1690,868 @@
 .camera-modal-footer .btn {
   min-height: 44px;
 }
-  font-weight: 600;
+
+/* =============================================================================
+   PHASE 23.7: MULTIPLE-CAMERA MANAGEMENT & UNLINK SAFETY
+   ============================================================================= */
+
+.camera-toolbar-right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.camera-host-filter-select {
+  min-width: 190px;
+  min-height: 44px;
+}
+
+.camera-pagination-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm);
+  margin-top: var(--space-md);
+  padding: 12px 16px;
+  border-radius: var(--radius-lg, 16px);
+  border: 1px solid var(--color-border, #E2E8F0);
+  background: var(--color-bg-surface, #FFFFFF);
+}
+
+.camera-pagination-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.camera-pagination-actions .btn {
+  min-height: 44px;
+}
+
+.camera-inline-confirm {
+  margin-top: 10px;
+  padding: 12px 14px;
+  border-radius: var(--radius-md, 10px);
+  border: 1px solid #FCA5A5;
+  background: #FEF2F2;
+}
+
+.camera-inline-confirm-text {
+  margin: 0 0 10px 0;
+  font-size: var(--font-size-xs, 0.75rem);
+  color: #7F1D1D;
+  line-height: 1.45;
+}
+
+.camera-inline-confirm-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: flex-end;
+}
+
+.camera-shared-host-note {
   font-size: 11px;
+  font-weight: 600;
+  color: var(--color-text-secondary, #475569);
+  margin-top: 2px;
 }
 
 .camera-monitoring-scope-note {
   color: var(--color-text-muted, #64748B);
   font-size: 11px;
+}
+
+/* =============================================================================
+   PHASE 23.8: CAMERA CONFIGURATION & SETTINGS INTERFACE
+   ============================================================================= */
+
+.camera-settings-header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: var(--space-sm);
+}
+
+.camera-settings-truth-box {
+  padding: 12px 14px;
+  border-radius: var(--radius-md, 10px);
+  border: 1px solid rgba(37, 99, 235, 0.24);
+  background: var(--color-brand-soft, #EFF6FF);
+  color: var(--color-text-primary, #0F172A);
+  font-size: var(--font-size-body-sm, 0.875rem);
+  line-height: 1.5;
+}
+
+.camera-settings-comparison-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--space-sm);
+}
+
+@media (max-width: 960px) {
+  .camera-settings-comparison-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 600px) {
+  .camera-settings-comparison-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.camera-settings-compare-item {
+  padding: 12px;
+  border-radius: var(--radius-md, 10px);
+  border: 1px solid var(--color-border, #E2E8F0);
+  background: var(--color-slate-50, #F8FAFC);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.camera-settings-compare-label {
+  font-size: var(--font-size-xs, 0.75rem);
+  font-weight: var(--font-weight-semibold, 600);
+  color: var(--color-text-secondary, #64748B);
+}
+
+.camera-settings-compare-val {
+  font-size: var(--font-size-body-sm, 0.875rem);
+  font-weight: var(--font-weight-semibold, 600);
+  color: var(--color-text-primary, #0F172A);
+  word-break: break-word;
+}
+
+.camera-settings-compare-sub {
+  font-size: 12px;
+  color: var(--color-text-secondary, #475569);
+  line-height: 1.4;
+}
+
+.camera-settings-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+}
+
+.camera-settings-fields-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-md);
+}
+
+@media (max-width: 768px) {
+  .camera-settings-fields-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.camera-settings-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.camera-settings-input {
+  min-height: 44px;
+}
+
+.camera-fps-control-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.camera-fps-control-row .camera-settings-input {
+  flex: 1;
+  min-width: 110px;
+}
+
+.camera-fps-preset-btn {
+  min-height: 44px;
+  min-width: 72px;
+}
+
+.camera-settings-hint {
+  margin: 0;
+  font-size: 12px;
+  color: var(--color-text-secondary, #475569);
+  line-height: 1.4;
+}
+
+.camera-field-error {
+  margin: 0;
+  font-size: 12px;
+  font-weight: var(--font-weight-semibold, 600);
+  color: #B91C1C;
+}
+
+.camera-settings-readonly-box {
+  padding: 12px 14px;
+  border-radius: var(--radius-md, 10px);
+  border: 1px solid var(--color-border, #E2E8F0);
+  background: var(--color-slate-50, #F8FAFC);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.camera-settings-readonly-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.camera-settings-readonly-title {
+  font-size: var(--font-size-body-sm, 0.875rem);
+  font-weight: var(--font-weight-semibold, 600);
+  color: var(--color-text-primary, #0F172A);
+}
+
+.camera-settings-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--space-sm);
+  padding-top: var(--space-sm);
+  border-top: 1px solid var(--color-border-subtle, #F1F5F9);
+}
+
+.camera-settings-dirty-indicator {
+  font-size: var(--font-size-xs, 0.75rem);
+  font-weight: var(--font-weight-medium, 500);
+  color: var(--color-text-secondary, #475569);
+}
+
+.camera-settings-action-btns {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.camera-settings-action-btns .btn,
+.camera-inline-confirm-actions .btn {
+  min-height: 44px;
+}
+
+/* =============================================================================
+   PHASE 23.9: VIEWER SESSIONS & 6-LAYER CONNECTION STATUS
+   ============================================================================= */
+
+.camera-layers-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-sm);
+}
+
+@media (max-width: 1024px) {
+  .camera-layers-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 640px) {
+  .camera-layers-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.camera-layer-card {
+  padding: 12px 14px;
+  border-radius: var(--radius-md, 10px);
+  border: 1px solid var(--color-border, #E2E8F0);
+  background: var(--color-slate-50, #F8FAFC);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.camera-layer-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.camera-layer-title {
+  font-size: var(--font-size-xs, 0.75rem);
+  font-weight: var(--font-weight-semibold, 600);
+  color: var(--color-text-secondary, #475569);
+}
+
+.camera-layer-detail {
+  margin: 0;
+  font-size: 12px;
+  color: var(--color-text-secondary, #475569);
+  line-height: 1.45;
+}
+
+.camera-detail-sessions-header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: var(--space-sm);
+}
+
+.camera-detail-sessions-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.camera-detail-sessions-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.camera-detail-sessions-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: var(--space-md);
+}
+
+.camera-detail-sessions-filter-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 220px;
+}
+
+.camera-session-select,
+.camera-session-btn,
+.camera-session-action-btn {
+  min-height: 44px;
+}
+
+.camera-session-checkbox-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  font-size: var(--font-size-body-sm, 0.875rem);
+  color: var(--color-text-primary, #0F172A);
+  cursor: pointer;
+}
+
+.camera-session-checkbox-label input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+}
+
+/* ========================================================================= */
+/* PHASE 23.10: RESPONSIVE DESKTOP, TABLET & MOBILE CAMERA DASHBOARD         */
+/* ========================================================================= */
+
+/* 1. Intrinsic shrink & long-text wrapping safety across grids and panels */
+.camera-dashboard-page .dashboard-main-content,
+.camera-grid > *,
+.camera-kpi-grid > *,
+.camera-usage-kpis > *,
+.camera-diag-grid > *,
+.camera-detail-grid > *,
+.camera-layers-grid > *,
+.camera-settings-comparison-grid > *,
+.camera-settings-fields-grid > *,
+.camera-player-layout > *,
+.camera-stats-grid > * {
+  min-width: 0;
+}
+
+.camera-card,
+.camera-card-identity,
+.camera-card-title,
+.camera-card-device-meta,
+.camera-card-device-name,
+.camera-detail-hero,
+.camera-detail-card,
+.camera-layer-card,
+.camera-panel-section,
+.camera-focus-banner,
+.camera-error-card,
+.camera-detail-state-panel,
+.camera-modal-dialog {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.camera-card-title,
+.camera-card-device-name,
+.camera-detail-hero-title,
+.camera-panel-title,
+.camera-modal-title,
+.camera-id-mono,
+.camera-truth-value,
+.camera-detail-kv-value,
+.camera-settings-compare-val,
+.camera-focus-banner,
+.camera-pairing-code-box,
+.camera-viewport-overlay-title,
+.camera-viewport-overlay-desc,
+.camera-diag-card,
+.camera-layer-detail,
+.camera-command-panel-desc,
+.camera-inline-confirm-text {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.camera-truth-row,
+.camera-detail-kv-row {
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 4px 12px;
+  min-width: 0;
+}
+
+.camera-truth-value,
+.camera-detail-kv-value {
+  max-width: 100%;
+  text-align: right;
+}
+
+.camera-diag-card-head,
+.camera-settings-header,
+.camera-settings-readonly-head,
+.camera-layer-card-head,
+.camera-command-panel-head {
+  flex-wrap: wrap;
+}
+
+.camera-menu-dropdown {
+  max-width: calc(100vw - 48px);
+}
+
+/* 2. Safe viewport modal containment & overscroll isolation */
+.camera-modal-backdrop {
+  height: 100dvh;
+  max-height: 100dvh;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+.camera-modal-dialog {
+  max-height: min(92vh, calc(100dvh - 32px));
+  overscroll-behavior: contain;
+}
+
+/* 3. Accessible touch targets (>= 44px) & high-visibility keyboard focus rings */
+.camera-filter-btn,
+.camera-menu-trigger,
+.camera-menu-item,
+.camera-close-btn,
+.camera-device-assoc-link,
+.camera-fps-preset-btn,
+.camera-toggle-label,
+.camera-session-checkbox-label,
+.camera-search-input,
+.camera-host-filter-select,
+.camera-settings-input,
+.camera-filter-bar .form-select,
+.camera-filter-bar .form-input,
+.camera-modal-dialog .form-input,
+.camera-modal-dialog .form-select,
+.camera-viewport-overlay .btn {
+  min-height: 44px;
+}
+
+.camera-menu-trigger {
+  min-width: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.camera-dashboard-page .btn:focus-visible,
+.camera-dashboard-page a:focus-visible,
+.camera-dashboard-page input:focus-visible,
+.camera-dashboard-page select:focus-visible,
+.camera-dashboard-page textarea:focus-visible,
+.camera-filter-btn:focus-visible,
+.camera-menu-trigger:focus-visible,
+.camera-menu-item:focus-visible,
+.camera-close-btn:focus-visible,
+.camera-device-assoc-link:focus-visible,
+.camera-fps-preset-btn:focus-visible,
+.camera-viewport-frame:focus-visible {
+  outline: 2px solid var(--color-brand-primary, #4F46E5);
+  outline-offset: 2px;
+}
+
+.camera-toggle-label:focus-within,
+.camera-session-checkbox-label:focus-within {
+  outline: 2px solid var(--color-brand-primary, #4F46E5);
+  outline-offset: 2px;
+  border-radius: var(--radius-md, 10px);
+}
+
+/* 4. Tablet & intermediate desktop adaptation (<= 1024px) */
+@media (max-width: 1024px) {
+  .camera-toolbar,
+  .camera-toolbar-right,
+  .camera-panel-header,
+  .camera-detail-hero-top,
+  .camera-detail-sessions-header,
+  .camera-monitoring-bar {
+    flex-wrap: wrap;
+  }
+
+  .camera-detail-actions {
+    width: 100%;
+  }
+
+  .camera-telemetry-panel {
+    max-height: none;
+    overflow: visible;
+  }
+}
+
+/* 5. Mobile & small-tablet adaptation (<= 768px): stacked session/usage/device cards */
+@media (max-width: 768px) {
+  .camera-toolbar,
+  .camera-toolbar-right,
+  .camera-filter-bar,
+  .camera-panel-header,
+  .camera-panel-controls,
+  .camera-detail-sessions-header,
+  .camera-detail-sessions-toolbar,
+  .camera-detail-sessions-actions,
+  .camera-pagination-bar,
+  .camera-pagination-actions,
+  .camera-command-panel,
+  .camera-settings-actions,
+  .camera-settings-action-btns,
+  .camera-inline-confirm,
+  .camera-inline-confirm-actions,
+  .camera-entitlement-banner {
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--space-sm);
+  }
+
+  .camera-search-wrap,
+  .camera-filter-field,
+  .camera-detail-sessions-filter-group,
+  .camera-host-filter-select,
+  .camera-command-panel-info,
+  .camera-entitlement-banner-info {
+    min-width: 0;
+    max-width: none;
+    width: 100%;
+    flex: 1 1 100%;
+  }
+
+  .camera-filter-group {
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .camera-filter-btn {
+    width: 100%;
+    justify-content: center;
+    text-align: center;
+  }
+
+  .camera-dashboard-actions,
+  .camera-detail-actions,
+  .camera-command-panel-actions,
+  .camera-settings-action-btns,
+  .camera-inline-confirm-actions,
+  .camera-pagination-actions {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    width: 100%;
+    gap: var(--space-xs);
+  }
+
+  .camera-dashboard-actions .btn,
+  .camera-detail-actions .btn,
+  .camera-detail-actions a.btn,
+  .camera-command-panel-actions .btn,
+  .camera-settings-action-btns .btn,
+  .camera-inline-confirm-actions .btn,
+  .camera-pagination-actions .btn,
+  .camera-detail-state-actions .btn,
+  .camera-detail-state-actions a.btn {
+    width: 100%;
+    justify-content: center;
+  }
+
+  .camera-monitoring-counts,
+  .camera-detail-sessions-metrics {
+    width: 100%;
+    justify-content: flex-start;
+  }
+
+  /* Transform horizontal-scroll tables into accessible stacked mobile cards */
+  .camera-table-wrap {
+    overflow-x: visible;
+    border: 0;
+    background: transparent;
+    border-radius: 0;
+  }
+
+  .camera-data-table {
+    display: block;
+    width: 100%;
+    min-width: 0;
+  }
+
+  .camera-data-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+
+  .camera-data-table tbody {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    width: 100%;
+  }
+
+  .camera-data-table tr {
+    display: block;
+    width: 100%;
+    border: 1px solid var(--color-border, #E2E8F0);
+    border-radius: var(--radius-lg, 16px);
+    background: var(--color-bg-surface, #FFFFFF);
+    padding: 14px;
+    box-shadow: var(--shadow-xs, 0 1px 2px rgba(15, 23, 42, 0.05));
+  }
+
+  .camera-data-table td {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+    width: 100%;
+    padding: 8px 0;
+    border-bottom: 1px solid var(--color-border-subtle, #F1F5F9);
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .camera-data-table td::before {
+    content: attr(data-label);
+    font-size: 11px;
+    font-weight: var(--font-weight-bold, 700);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--color-text-tertiary, #64748B);
+  }
+
+  .camera-data-table td:last-child {
+    border-bottom: 0;
+    padding-bottom: 0;
+  }
+
+  .camera-table-action-cell {
+    padding-top: 10px;
+  }
+
+  .camera-table-action-cell .btn,
+  .camera-table-action-cell a.btn,
+  .camera-session-action-btn {
+    width: 100%;
+    justify-content: center;
+  }
+
+  .camera-table-eligibility-note {
+    max-width: none !important;
+  }
+}
+
+/* 6. Phone screens (<= 640px): dialogs, live player, cards, pairing, toasts */
+@media (max-width: 640px) {
+  .camera-modal-backdrop {
+    padding: 10px;
+    align-items: center;
+  }
+
+  .camera-modal-dialog,
+  .camera-modal-dialog--wide,
+  .camera-modal-dialog--player {
+    width: 100%;
+    max-width: 100%;
+    max-height: calc(100dvh - 20px);
+    padding: var(--space-md);
+    border-radius: var(--radius-lg, 16px);
+  }
+
+  .camera-modal-header {
+    position: sticky;
+    top: calc(var(--space-md) * -1);
+    z-index: 3;
+    background: var(--color-bg-surface, #FFFFFF);
+    padding-top: 2px;
+    padding-bottom: var(--space-sm);
+    margin-bottom: var(--space-sm);
+    border-bottom: 1px solid var(--color-border-subtle, #F1F5F9);
+  }
+
+  .camera-player-header {
+    gap: var(--space-sm);
+    align-items: flex-start;
+  }
+
+  .camera-viewport-frame {
+    min-height: 240px;
+  }
+
+  .camera-viewport-overlay {
+    padding: var(--space-md);
+    overflow-y: auto;
+  }
+
+  .camera-player-controls {
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--space-xs);
+  }
+
+  .camera-player-controls-group {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    width: 100%;
+    gap: var(--space-xs);
+  }
+
+  .camera-player-controls-group .btn {
+    width: 100%;
+    justify-content: center;
+  }
+
+  .camera-modal-footer {
+    flex-direction: column-reverse;
+    align-items: stretch;
+    gap: var(--space-xs);
+  }
+
+  .camera-modal-footer .btn {
+    width: 100%;
+    justify-content: center;
+  }
+
+  .camera-truth-row,
+  .camera-detail-kv-row {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+  }
+
+  .camera-truth-value,
+  .camera-detail-kv-value {
+    text-align: left;
+  }
+
+  .camera-card-actions,
+  .camera-card-cta,
+  .camera-detail-state-actions {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .camera-card-actions .btn,
+  .camera-card-actions a.btn,
+  .camera-card-cta .btn,
+  .camera-card-cta a.btn {
+    width: 100%;
+    justify-content: center;
+  }
+
+  .camera-state-badge,
+  .camera-status-pill,
+  .camera-monitoring-pill {
+    white-space: normal;
+    text-align: left;
+    max-width: 100%;
+    line-height: 1.35;
+  }
+
+  .camera-fps-control-row {
+    flex-wrap: wrap;
+  }
+
+  .camera-fps-control-row .camera-settings-input {
+    flex: 1 1 100%;
+    min-width: 0;
+  }
+
+  .camera-fps-preset-btn {
+    min-width: 0;
+    flex: 1 1 auto;
+  }
+
+  #pairing-associate-device-select {
+    min-width: 0 !important;
+    width: 100%;
+    flex: 1 1 100% !important;
+  }
+
+  .camera-toast-container {
+    left: 12px;
+    right: 12px;
+    bottom: max(12px, env(safe-area-inset-bottom, 12px));
+    max-width: none;
+  }
+
+  .camera-toast {
+    min-width: 0;
+    max-width: none;
+    width: 100%;
+  }
+}
+
+/* 7. Compact mobile phones (<= 400px) */
+@media (max-width: 400px) {
+  .camera-callout-inner {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .camera-stats-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* 8. Motion accessibility */
+@media (prefers-reduced-motion: reduce) {
+  .camera-card,
+  .camera-card:hover,
+  .camera-filter-btn,
+  .camera-menu-trigger,
+  .camera-menu-item,
+  .camera-close-btn,
+  .camera-fps-preset-btn,
+  .camera-device-assoc-link,
+  .camera-detail-skeleton-card {
+    transition: none !important;
+    animation: none !important;
+    transform: none !important;
+  }
 }

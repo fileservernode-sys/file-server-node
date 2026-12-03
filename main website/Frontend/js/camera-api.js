@@ -347,12 +347,67 @@
     return patch;
   }
 
+  function validateCameraConfigForm(input) {
+    const errors = {};
+    const patch = {};
+    const src = input && typeof input === 'object' ? input : {};
+
+    if (src.cameraName !== undefined) {
+      const trimmedName = typeof src.cameraName === 'string' ? src.cameraName.trim() : '';
+      if (trimmedName.length < 1 || trimmedName.length > 64) {
+        errors.cameraName = 'Camera name must be between 1 and 64 characters.';
+      } else {
+        patch.cameraName = trimmedName;
+      }
+    }
+
+    if (src.resolution !== undefined) {
+      const resVal = typeof src.resolution === 'string' ? src.resolution.trim() : '';
+      if (!ALLOWED_RESOLUTIONS.includes(resVal)) {
+        errors.resolution = 'Resolution must be one of 360p, 480p, 720p, or 1080p.';
+      } else {
+        patch.resolution = resVal;
+      }
+    }
+
+    if (src.fps !== undefined && src.fps !== null && src.fps !== '') {
+      const numericFps = Number(src.fps);
+      if (!Number.isInteger(numericFps) || numericFps < 5 || numericFps > 30) {
+        errors.fps = 'Frame rate must be a whole number between 5 and 30 FPS.';
+      } else {
+        patch.fps = numericFps;
+      }
+    } else if (src.fps === '') {
+      errors.fps = 'Frame rate must be a whole number between 5 and 30 FPS.';
+    }
+
+    if (src.lensFacing !== undefined) {
+      const upperLens = typeof src.lensFacing === 'string' ? src.lensFacing.trim().toUpperCase() : '';
+      if (!ALLOWED_LENS_FACINGS.includes(upperLens)) {
+        errors.lensFacing = 'Camera lens selection must be BACK or FRONT.';
+      } else {
+        patch.lensFacing = upperLens;
+      }
+    }
+
+    if (Object.keys(patch).length === 0 && Object.keys(errors).length === 0) {
+      errors.form = 'Modify at least one camera setting before saving.';
+    }
+
+    return {
+      valid: Object.keys(errors).length === 0,
+      patch,
+      errors
+    };
+  }
+
   const CameraAPI = {
     ALLOWED_RESOLUTIONS,
     ALLOWED_LENS_FACINGS,
     isValidCameraId,
     normalizeCameraError,
     sanitizeConfigPatch,
+    validateCameraConfigForm,
 
     async listCameras(query, opts) {
       const params = new URLSearchParams();
@@ -395,18 +450,18 @@
       if (Object.keys(clean).length === 0 && !(payload && payload.cameraName)) {
         return { ok: false, status: 400, data: { success: false, error: { code: 'VALIDATION_ERROR', message: 'Camera configuration details are required' } } };
       }
-      return executeRequest('/cameras', 'POST', clean, true, opts && opts.requestApi);
+      return executeRequest('/cameras', 'POST', clean, true, opts && opts.requestApi, opts);
     },
 
     async updateCameraConfig(cameraId, payload, opts) {
-      if (!cameraId) {
-        return { ok: false, status: 400, data: { success: false, error: { code: 'VALIDATION_ERROR', message: 'cameraId is required' } } };
+      if (!isValidCameraId(cameraId)) {
+        return { ok: false, status: 400, data: { success: false, error: { code: 'VALIDATION_ERROR', message: 'Valid cameraId is required' } } };
       }
       const patch = sanitizeConfigPatch(payload);
       if (Object.keys(patch).length === 0) {
         return { ok: false, status: 400, data: { success: false, error: { code: 'VALIDATION_ERROR', message: 'No valid editable camera fields provided' } } };
       }
-      return executeRequest(`/cameras/${encodeURIComponent(cameraId)}`, 'PATCH', patch, true, opts && opts.requestApi);
+      return executeRequest(`/cameras/${encodeURIComponent(String(cameraId).trim())}`, 'PATCH', patch, true, opts && opts.requestApi, opts);
     },
 
     async startCamera(cameraId, opts) {
@@ -424,46 +479,49 @@
     },
 
     async unregisterCamera(cameraId, opts) {
-      if (!cameraId) {
-        return { ok: false, status: 400, data: { success: false, error: { code: 'VALIDATION_ERROR', message: 'cameraId is required' } } };
+      if (!isSafePathSegmentId(cameraId)) {
+        return { ok: false, status: 400, data: { success: false, error: { code: 'VALIDATION_ERROR', message: 'Valid cameraId is required' } } };
       }
-      return executeRequest(`/cameras/${encodeURIComponent(cameraId)}`, 'DELETE', null, true, opts && opts.requestApi);
+      return executeRequest(`/cameras/${encodeURIComponent(String(cameraId).trim())}`, 'DELETE', null, true, opts && opts.requestApi, opts);
     },
 
     async createPairingChallenge(cameraId, opts) {
-      if (!cameraId) {
-        return { ok: false, status: 400, data: { success: false, error: { code: 'VALIDATION_ERROR', message: 'cameraId is required' } } };
+      if (!isSafePathSegmentId(cameraId)) {
+        return { ok: false, status: 400, data: { success: false, error: { code: 'VALIDATION_ERROR', message: 'Valid cameraId is required' } } };
       }
-      return executeRequest(`/cameras/${encodeURIComponent(cameraId)}/pairing-challenge`, 'POST', {}, true, opts && opts.requestApi);
+      return executeRequest(`/cameras/${encodeURIComponent(String(cameraId).trim())}/pairing-challenge`, 'POST', {}, true, opts && opts.requestApi, opts);
     },
 
     async associateDevice(cameraId, payload, opts) {
-      if (!cameraId || !payload || (!payload.deviceId && !payload.installationId)) {
-        return { ok: false, status: 400, data: { success: false, error: { code: 'VALIDATION_ERROR', message: 'cameraId and deviceId or installationId are required' } } };
+      if (!isSafePathSegmentId(cameraId) || !payload || (!payload.deviceId && !payload.installationId)) {
+        return { ok: false, status: 400, data: { success: false, error: { code: 'VALIDATION_ERROR', message: 'Valid cameraId and deviceId or installationId are required' } } };
       }
       const body = payload.deviceId
         ? { deviceId: String(payload.deviceId).trim() }
         : { installationId: String(payload.installationId).trim() };
-      return executeRequest(`/cameras/${encodeURIComponent(cameraId)}/device`, 'PUT', body, true, opts && opts.requestApi);
+      return executeRequest(`/cameras/${encodeURIComponent(String(cameraId).trim())}/device`, 'PUT', body, true, opts && opts.requestApi, opts);
     },
 
     async dissociateDevice(cameraId, opts) {
-      if (!cameraId) {
-        return { ok: false, status: 400, data: { success: false, error: { code: 'VALIDATION_ERROR', message: 'cameraId is required' } } };
+      if (!isSafePathSegmentId(cameraId)) {
+        return { ok: false, status: 400, data: { success: false, error: { code: 'VALIDATION_ERROR', message: 'Valid cameraId is required' } } };
       }
-      return executeRequest(`/cameras/${encodeURIComponent(cameraId)}/device`, 'DELETE', null, true, opts && opts.requestApi);
+      return executeRequest(`/cameras/${encodeURIComponent(String(cameraId).trim())}/device`, 'DELETE', null, true, opts && opts.requestApi, opts);
     },
 
     async revokeViewingSession(cameraId, sessionId, reason, opts) {
-      if (!cameraId || !sessionId) {
-        return { ok: false, status: 400, data: { success: false, error: { code: 'VALIDATION_ERROR', message: 'cameraId and sessionId are required' } } };
+      if (!isValidCameraId(cameraId) || !isValidCameraId(sessionId)) {
+        return { ok: false, status: 400, data: { success: false, error: { code: 'VALIDATION_ERROR', message: 'Valid cameraId and sessionId are required' } } };
       }
+      const cleanCam = encodeURIComponent(String(cameraId).trim());
+      const cleanSess = encodeURIComponent(String(sessionId).trim());
       return executeRequest(
-        `/cameras/${encodeURIComponent(cameraId)}/sessions/${encodeURIComponent(sessionId)}/revoke`,
+        `/cameras/${cleanCam}/sessions/${cleanSess}/revoke`,
         'POST',
         { reason: reason || 'VIEWER_SESSION_TERMINATED' },
         true,
-        opts && opts.requestApi
+        opts && opts.requestApi,
+        opts
       );
     },
 
@@ -476,7 +534,10 @@
       if (q.page) params.set('page', String(q.page));
       const qs = params.toString();
 
-      if (q.cameraId && String(q.cameraId).trim()) {
+      if (q.cameraId !== undefined && q.cameraId !== null && String(q.cameraId).trim() !== '') {
+        if (!isValidCameraId(q.cameraId)) {
+          return { ok: false, status: 400, data: { success: false, error: { code: 'VALIDATION_ERROR', message: 'Valid cameraId is required' } } };
+        }
         const cid = encodeURIComponent(String(q.cameraId).trim());
         return executeRequest(`/cameras/${cid}/sessions${qs ? `?${qs}` : ''}`, 'GET', null, false, opts && opts.requestApi, opts);
       }

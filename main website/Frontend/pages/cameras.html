@@ -411,12 +411,18 @@
             <button type="button" class="camera-filter-btn" data-camera-filter="STREAMING" aria-pressed="false">Capture Active</button>
             <button type="button" class="camera-filter-btn" data-camera-filter="OFFLINE" aria-pressed="false">Offline</button>
           </div>
-          <div class="camera-search-wrap">
-            <svg class="icon icon-sm camera-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <circle cx="11" cy="11" r="8"></circle>
-              <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
-            </svg>
-            <input type="search" id="camera-search-input" class="form-input camera-search-input" placeholder="Search camera or device name..." aria-label="Search cameras">
+          <div class="camera-toolbar-right">
+            <select id="camera-device-filter" class="form-select camera-host-filter-select" aria-label="Filter cameras by bound Android host">
+              <option value="ALL">All Android Hosts</option>
+              <option value="UNBOUND">Unbound Slots</option>
+            </select>
+            <div class="camera-search-wrap">
+              <svg class="icon icon-sm camera-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="11" cy="11" r="8"></circle>
+                <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+              </svg>
+              <input type="search" id="camera-search-input" class="form-input camera-search-input" placeholder="Search camera, ID, or host..." aria-label="Search cameras">
+            </div>
           </div>
         </div>
       </section>
@@ -424,6 +430,14 @@
       <!-- MULTI-CAMERA GRID CONTAINER -->
       <section aria-label="Registered Cameras">
         <div id="camera-grid" class="camera-grid"></div>
+        <div id="camera-inventory-pagination" class="camera-pagination-bar" hidden>
+          <span id="camera-inventory-summary-text" class="camera-id-mono">Showing 0 of 0 cameras</span>
+          <div class="camera-pagination-actions">
+            <button type="button" id="btn-cameras-prev" class="btn btn-secondary btn-sm" disabled>Previous Page</button>
+            <span id="cameras-page-indicator" class="camera-id-mono">Page 1</span>
+            <button type="button" id="btn-cameras-next" class="btn btn-secondary btn-sm" disabled>Next Page</button>
+          </div>
+        </div>
       </section>
 
       <!-- =================================================================== -->
@@ -889,11 +903,15 @@
           </select>
         </div>
 
+        <div id="camera-settings-truth-note" class="alert alert-info" style="margin-bottom: var(--space-md);">
+          Changes save preferences on the ZdexCloud control plane only. Hardware capabilities and applied device settings are verified locally by the Android Camera app, and V1 transport is video-only (audio disabled).
+        </div>
+
         <div id="camera-settings-error" class="alert alert-error" hidden></div>
 
         <div class="camera-modal-footer">
           <button type="button" class="btn btn-secondary" data-action="close-settings">Cancel</button>
-          <button type="submit" class="btn btn-primary">Save Settings</button>
+          <button type="submit" id="btn-submit-camera-settings" class="btn btn-primary">Save Settings</button>
         </div>
       </form>
     </div>
@@ -923,7 +941,16 @@
         <div style="display: flex; gap: 8px; flex-wrap: wrap;">
           <select id="pairing-associate-device-select" class="form-select" style="flex: 1; min-width: 180px;"></select>
           <button type="button" id="btn-pairing-associate" class="btn btn-secondary btn-sm" style="min-height: 44px;">Bind Host</button>
-          <button type="button" id="btn-pairing-dissociate" class="btn btn-sm camera-btn-danger" hidden>Dissociate</button>
+          <button type="button" id="btn-pairing-dissociate" class="btn btn-sm camera-btn-danger" style="min-height: 44px;" hidden>Unlink Host</button>
+        </div>
+        <div id="pairing-dissociate-confirm" class="camera-inline-confirm" hidden>
+          <p id="pairing-dissociate-confirm-text" class="camera-inline-confirm-text">
+            Unlinking removes the host binding from this camera only, sets it Offline, cancels pending commands, and closes its active viewer sessions. The Android phone, other cameras, and Storage servers remain preserved.
+          </p>
+          <div class="camera-inline-confirm-actions">
+            <button type="button" id="btn-cancel-dissociate-device" class="btn btn-secondary btn-sm" style="min-height: 44px;">Keep Binding</button>
+            <button type="button" id="btn-confirm-dissociate-device" class="btn btn-sm camera-btn-danger" style="min-height: 44px;">Confirm Unlink Host</button>
+          </div>
         </div>
       </div>
 
@@ -972,8 +999,8 @@
         </button>
       </div>
 
-      <div class="alert alert-warning" style="margin-bottom: var(--space-md);">
-        Storage Node servers bound to your Android phone remain completely unaffected.
+      <div class="alert alert-warning" id="delete-camera-consequence-note" style="margin-bottom: var(--space-md);">
+        Removing this camera permanently revokes its viewing sessions and clears pending commands for this entry only. Your Android device, installation claim, other cameras, and Storage servers remain completely unaffected.
       </div>
 
       <div class="form-group" style="margin-bottom: var(--space-md);">
