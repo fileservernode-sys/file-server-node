@@ -1,0 +1,1268 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+  <title>Camera Nodes &amp; Live View | ZdexCloud - Personal Infrastructure</title>
+  <meta name="description" content="Manage registered ZdexCloud Android camera hosts, pairing challenges, stream settings, and encrypted WebRTC live viewing.">
+
+  <!-- Canonical URL -->
+  <link rel="canonical" href="https://zdexcloud.com/pages/cameras.html">
+
+  <!-- Favicons & App Icons -->
+  <link rel="icon" type="image/x-icon" href="../favicon.ico">
+  <link rel="icon" type="image/png" sizes="32x32" href="../assets/brand/favicons/favicon-32x32.png">
+  <link rel="icon" type="image/png" sizes="16x16" href="../assets/brand/favicons/favicon-16x16.png">
+  <link rel="apple-touch-icon" sizes="180x180" href="../assets/brand/favicons/apple-touch-icon.png">
+  <link rel="manifest" href="../site.webmanifest">
+  <meta name="theme-color" content="#2563EB">
+
+  <!-- Google Fonts -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+
+  <!-- ZdexCloud Core & Camera Stylesheets -->
+  <link rel="stylesheet" href="../css/variables.css">
+  <link rel="stylesheet" href="../css/base.css">
+  <link rel="stylesheet" href="../css/components.css">
+  <link rel="stylesheet" href="../css/layout.css">
+  <link rel="stylesheet" href="../css/sections.css">
+  <link rel="stylesheet" href="../css/dashboard-shell.css">
+  <link rel="stylesheet" href="../css/notification-center.css">
+  <link rel="stylesheet" href="../css/camera-dashboard.css">
+</head>
+<body class="dashboard-page camera-dashboard-page">
+
+  <!-- AUTHENTICATED SITE HEADER -->
+  <header class="site-header site-header--authenticated" id="header">
+    <div class="container header-container">
+
+      <!-- Brand Logo -->
+      <a href="../index.html" class="brand-mark" aria-label="ZdexCloud Homepage">
+        <span class="brand-icon">
+          <svg class="icon icon-md" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="2" y="2" width="20" height="8" rx="2" ry="2"></rect>
+            <rect x="2" y="14" width="20" height="8" rx="2" ry="2"></rect>
+            <line x1="6" y1="6" x2="6.01" y2="6"></line>
+            <line x1="6" y1="18" x2="6.01" y2="18"></line>
+          </svg>
+        </span>
+        <span class="brand-text">ZdexCloud</span>
+      </a>
+
+      <!-- Desktop Navigation -->
+      <nav class="desktop-nav" aria-label="Authenticated Navigation">
+        <a href="servers.html" class="nav-link">Dashboard</a>
+        <a href="cameras.html" class="nav-link active" aria-current="page">Cameras</a>
+        <a href="notifications.html" class="nav-link">Notifications</a>
+        <a href="documentation.html" class="nav-link">Documentation</a>
+        <a href="faq.html" class="nav-link">Help &amp; FAQ</a>
+      </nav>
+
+      <!-- User Account Controls -->
+      <div class="header-actions">
+        <div class="user-account-badge" style="display: flex; align-items: center; gap: var(--space-xs); padding: 4px 12px; background: var(--color-surface-secondary); border: 1px solid var(--color-border); border-radius: var(--radius-full);">
+          <span class="user-avatar" id="user-avatar-initial" style="width: 28px; height: 28px; background: var(--color-brand-primary); color: #FFFFFF; border-radius: var(--radius-full); display: inline-flex; align-items: center; justify-content: center; font-weight: var(--font-weight-bold); font-size: var(--font-size-xs);">U</span>
+          <span id="user-email-header" class="user-email-text" style="font-size: var(--font-size-xs); font-weight: var(--font-weight-medium); color: var(--color-text-primary);">User</span>
+        </div>
+
+        <button type="button" id="btn-logout" class="btn btn-secondary btn-sm" aria-label="Sign Out of ZdexCloud Account">
+          <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path>
+            <polyline points="16 17 21 12 16 7"></polyline>
+            <line x1="21" y1="12" x2="9" y2="12"></line>
+          </svg>
+          <span>Sign Out</span>
+        </button>
+      </div>
+
+      <!-- Mobile Menu Toggle -->
+      <button type="button" class="mobile-menu-toggle" aria-label="Open navigation menu" aria-expanded="false" aria-controls="mobile-nav-drawer">
+        <svg class="icon icon-lg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <line x1="3" y1="12" x2="21" y2="12"></line>
+          <line x1="3" y1="6" x2="21" y2="6"></line>
+          <line x1="3" y1="18" x2="21" y2="18"></line>
+        </svg>
+      </button>
+
+    </div>
+  </header>
+
+  <!-- MOBILE NAVIGATION DRAWER -->
+  <div class="drawer-backdrop" aria-hidden="true"></div>
+  <aside class="mobile-nav-drawer" id="mobile-nav-drawer" aria-label="Mobile Navigation Menu" aria-hidden="true">
+    <div class="drawer-header">
+      <a href="../index.html" class="brand-mark">
+        <span class="brand-icon">
+          <svg class="icon icon-md" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="2" y="2" width="20" height="8" rx="2" ry="2"></rect>
+            <rect x="2" y="14" width="20" height="8" rx="2" ry="2"></rect>
+            <line x1="6" y1="6" x2="6.01" y2="6"></line>
+            <line x1="6" y1="18" x2="6.01" y2="18"></line>
+          </svg>
+        </span>
+        <span class="brand-text">ZdexCloud</span>
+      </a>
+      <button type="button" class="btn btn-ghost drawer-close-btn" aria-label="Close navigation menu">
+        <svg class="icon icon-md" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <line x1="18" y1="6" x2="6" y2="18"></line>
+          <line x1="6" y1="6" x2="18" y2="18"></line>
+        </svg>
+      </button>
+    </div>
+    <div class="drawer-nav-list">
+      <div class="dashboard-sidebar-label" style="padding-left: 12px; margin-top: 8px;">Platform</div>
+      <a href="servers.html" class="drawer-nav-link">
+        <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2" width="20" height="8" rx="2" ry="2"></rect><rect x="2" y="14" width="20" height="8" rx="2" ry="2"></rect><line x1="6" y1="6" x2="6.01" y2="6"></line><line x1="6" y1="18" x2="6.01" y2="18"></line></svg>
+        <span>Servers &amp; Nodes</span>
+      </a>
+      <a href="cameras.html" class="drawer-nav-link active" aria-current="page">
+        <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M23 7l-7 5 7 5V7z"></path><rect x="1" y="5" width="15" height="14" rx="2" ry="2"></rect></svg>
+        <span>Cameras</span>
+      </a>
+      <a href="subscription.html" class="drawer-nav-link">
+        <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"></path></svg>
+        <span>Subscription &amp; Plan</span>
+      </a>
+      <a href="transactions.html" class="drawer-nav-link">
+        <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1" y="4" width="22" height="16" rx="2" ry="2"></rect><line x1="1" y1="10" x2="23" y2="10"></line></svg>
+        <span>Transactions</span>
+      </a>
+      <a href="invoices.html" class="drawer-nav-link">
+        <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line></svg>
+        <span>Invoices</span>
+      </a>
+      <a href="billing.html" class="drawer-nav-link">
+        <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line></svg>
+        <span>Billing &amp; Receipts</span>
+      </a>
+      <div class="dashboard-sidebar-label" style="padding-left: 12px; margin-top: 16px;">Support &amp; Account</div>
+      <a href="activity.html" class="drawer-nav-link">
+        <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline></svg>
+        <span>Activity</span>
+      </a>
+      <a href="notifications.html" class="drawer-nav-link">
+        <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path><path d="M13.73 21a2 2 0 0 1-3.46 0"></path></svg>
+        <span>Notifications</span>
+      </a>
+      <a href="settings.html" class="drawer-nav-link">
+        <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>
+        <span>Settings</span>
+      </a>
+      <a href="documentation.html" class="drawer-nav-link">
+        <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"></path><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"></path></svg>
+        <span>Documentation</span>
+      </a>
+      <a href="faq.html" class="drawer-nav-link">
+        <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"></path><line x1="12" y1="17" x2="12.01" y2="17"></line></svg>
+        <span>Help &amp; FAQ</span>
+      </a>
+    </div>
+    <div class="drawer-actions">
+      <button type="button" id="btn-drawer-logout" class="btn btn-secondary btn-block">Sign Out</button>
+    </div>
+  </aside>
+
+  <!-- DASHBOARD SHELL LAYOUT -->
+  <div class="dashboard-shell-layout">
+
+    <!-- DESKTOP DASHBOARD SIDEBAR -->
+    <aside class="dashboard-sidebar" aria-label="Dashboard Sidebar Navigation">
+
+      <!-- Platform Section -->
+      <div class="dashboard-sidebar-section">
+        <div class="dashboard-sidebar-label">Platform</div>
+        <ul class="dashboard-nav-list">
+          <li class="dashboard-nav-item">
+            <a href="servers.html" class="dashboard-nav-link">
+              <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="2" y="2" width="20" height="8" rx="2" ry="2"></rect>
+                <rect x="2" y="14" width="20" height="8" rx="2" ry="2"></rect>
+                <line x1="6" y1="6" x2="6.01" y2="6"></line>
+                <line x1="6" y1="18" x2="6.01" y2="18"></line>
+              </svg>
+              <span>Servers &amp; Nodes</span>
+            </a>
+          </li>
+          <li class="dashboard-nav-item">
+            <a href="cameras.html" class="dashboard-nav-link active" aria-current="page">
+              <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M23 7l-7 5 7 5V7z"></path>
+                <rect x="1" y="5" width="15" height="14" rx="2" ry="2"></rect>
+              </svg>
+              <span>Cameras</span>
+            </a>
+          </li>
+          <li class="dashboard-nav-item">
+            <a href="subscription.html" class="dashboard-nav-link">
+              <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"></path>
+              </svg>
+              <span>Subscription &amp; Plan</span>
+            </a>
+          </li>
+          <li class="dashboard-nav-item">
+            <a href="transactions.html" class="dashboard-nav-link">
+              <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="1" y="4" width="22" height="16" rx="2" ry="2"></rect>
+                <line x1="1" y1="10" x2="23" y2="10"></line>
+              </svg>
+              <span>Transactions</span>
+            </a>
+          </li>
+          <li class="dashboard-nav-item">
+            <a href="invoices.html" class="dashboard-nav-link">
+              <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+                <polyline points="14 2 14 8 20 8"></polyline>
+                <line x1="16" y1="13" x2="8" y2="13"></line>
+                <line x1="16" y1="17" x2="8" y2="17"></line>
+              </svg>
+              <span>Invoices</span>
+            </a>
+          </li>
+          <li class="dashboard-nav-item">
+            <a href="billing.html" class="dashboard-nav-link">
+              <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+                <polyline points="14 2 14 8 20 8"></polyline>
+                <line x1="16" y1="13" x2="8" y2="13"></line>
+                <line x1="16" y1="17" x2="8" y2="17"></line>
+              </svg>
+              <span>Billing &amp; Receipts</span>
+            </a>
+          </li>
+        </ul>
+      </div>
+
+      <!-- Account & Support Section -->
+      <div class="dashboard-sidebar-section">
+        <div class="dashboard-sidebar-label">Communications &amp; Docs</div>
+        <ul class="dashboard-nav-list">
+          <li class="dashboard-nav-item">
+            <a href="activity.html" class="dashboard-nav-link">
+              <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline>
+              </svg>
+              <span>Activity</span>
+            </a>
+          </li>
+          <li class="dashboard-nav-item">
+            <a href="notifications.html" class="dashboard-nav-link">
+              <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path>
+                <path d="M13.73 21a2 2 0 0 1-3.46 0"></path>
+              </svg>
+              <span>Notifications</span>
+            </a>
+          </li>
+          <li class="dashboard-nav-item">
+            <a href="settings.html" class="dashboard-nav-link">
+              <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="3"></circle>
+                <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+              </svg>
+              <span>Settings</span>
+            </a>
+          </li>
+          <li class="dashboard-nav-item">
+            <a href="documentation.html" class="dashboard-nav-link">
+              <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"></path>
+                <path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"></path>
+              </svg>
+              <span>Documentation</span>
+            </a>
+          </li>
+          <li class="dashboard-nav-item">
+            <a href="faq.html" class="dashboard-nav-link">
+              <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="10"></circle>
+                <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"></path>
+                <line x1="12" y1="17" x2="12.01" y2="17"></line>
+              </svg>
+              <span>Help &amp; FAQ</span>
+            </a>
+          </li>
+        </ul>
+      </div>
+
+      <!-- Node Summary Card in Sidebar Footer -->
+      <div class="dashboard-sidebar-footer">
+        <div class="dashboard-node-summary-card">
+          <div class="dashboard-node-summary-title">
+            <span class="dashboard-node-summary-status"></span>
+            <span>Control Plane Connected</span>
+          </div>
+          <p class="dashboard-node-summary-desc">
+            Encrypted WebRTC signaling and DTLS-SRTP media paths operate strictly for your owned cameras.
+          </p>
+        </div>
+      </div>
+
+    </aside>
+
+    <!-- MAIN DASHBOARD CONTENT AREA -->
+    <main class="dashboard-main-content page-entrance" id="dashboard-main-content">
+
+      <!-- DASHBOARD PAGE HEADER -->
+      <div class="dashboard-page-header">
+        <div class="dashboard-breadcrumbs">
+          <a href="servers.html">Dashboard</a>
+          <span>/</span>
+          <span>Cameras</span>
+        </div>
+        <div class="dashboard-title-row">
+          <div>
+            <h1 class="page-title" style="margin-bottom: 0; font-size: var(--font-size-2xl);">Camera Nodes &amp; Live View</h1>
+            <p class="page-subtitle" style="margin-bottom: 0; font-size: var(--font-size-sm); color: var(--color-text-secondary);">
+              Manage registered Android video cameras, device pairing challenges, and live P2P or TURN-relayed H.264 playback.
+            </p>
+          </div>
+          <div class="camera-dashboard-actions">
+            <button type="button" id="btn-open-onboarding-modal" class="btn btn-secondary btn-sm">Setup Guide</button>
+            <button type="button" id="btn-refresh-cameras" class="btn btn-secondary btn-sm">Refresh</button>
+            <button type="button" id="btn-open-register-modal" class="btn btn-primary btn-sm">Register Camera</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- SUMMARY KPI CARDS -->
+      <section class="camera-kpi-grid" aria-label="Camera Summary Metrics">
+        <div class="camera-kpi-card">
+          <div class="camera-kpi-label">Registered Cameras</div>
+          <div class="camera-kpi-value" id="stat-cameras-registered">0</div>
+          <div class="camera-kpi-sub">Total configured camera entries</div>
+        </div>
+        <div class="camera-kpi-card">
+          <div class="camera-kpi-label">Camera Slots</div>
+          <div class="camera-kpi-value" id="stat-cameras-capacity">0 / 0</div>
+          <div class="camera-kpi-sub" id="stat-cameras-plan-sub">Checking account entitlement...</div>
+        </div>
+        <div class="camera-kpi-card">
+          <div class="camera-kpi-label">Hosts Ready</div>
+          <div class="camera-kpi-value" id="stat-cameras-online">0</div>
+          <div class="camera-kpi-sub">Fresh control-plane heartbeats</div>
+        </div>
+        <div class="camera-kpi-card">
+          <div class="camera-kpi-label">Capture Active</div>
+          <div class="camera-kpi-value" id="stat-cameras-streaming">0</div>
+          <div class="camera-kpi-sub">Android encoders reporting live capture</div>
+        </div>
+      </section>
+
+      <!-- ARCHITECTURE & ANDROID 14+ TRUTH BANNER -->
+      <section class="camera-callout-box" aria-label="Android Camera Operation and Transport Notice">
+        <div class="camera-callout-inner">
+          <div class="camera-callout-icon" aria-hidden="true">
+            <svg class="icon icon-md" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+            </svg>
+          </div>
+          <div>
+            <h2 class="camera-callout-title">Foreground Android 14+ Capture &amp; Encrypted Live Video</h2>
+            <p class="camera-callout-desc">
+              Android 14+ prevents silent background camera activation. Open the ZdexCloud app in the foreground on your Android phone to start Camera Mode. Live viewing streams video-only H.264 frames directly peer-to-peer over DTLS-SRTP WebRTC or through ZdexCloud TURN relays using short-lived viewing tokens.
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <!-- MONITORING SYNC & AVAILABILITY STRIP (Phase 23.5) -->
+      <section class="camera-monitoring-bar" id="camera-monitoring-status-bar" aria-label="Camera Monitoring Status">
+        <div class="camera-monitoring-meta">
+          <span class="camera-state-badge camera-state-badge--neutral" id="monitoring-sync-badge">Monitoring Idle</span>
+          <span id="monitoring-sync-text" class="camera-monitoring-sync-text">Waiting for initial control-plane snapshot...</span>
+        </div>
+        <div class="camera-monitoring-counts">
+          <span class="camera-monitoring-pill" id="monitoring-stale-count">0 Stale</span>
+          <span class="camera-monitoring-pill" id="monitoring-offline-count">0 Offline</span>
+          <span class="camera-monitoring-pill" id="monitoring-unknown-count">0 Unknown</span>
+          <span class="camera-monitoring-scope-note" id="monitoring-signaling-note">Signaling presence is process-local to the active API node.</span>
+        </div>
+      </section>
+
+      <!-- ENTITLEMENT WARNING STRIP -->
+      <section class="camera-entitlement-banner" id="camera-entitlement-banner" hidden aria-live="polite">
+        <div class="camera-entitlement-banner-info">
+          <svg class="icon icon-md" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="10"></circle>
+            <line x1="12" y1="8" x2="12" y2="12"></line>
+            <line x1="12" y1="16" x2="12.01" y2="16"></line>
+          </svg>
+          <div>
+            <strong id="camera-entitlement-title">Camera Entitlement Notice</strong>
+            <div id="camera-entitlement-desc" style="font-size: var(--font-size-xs); margin-top: 2px;">
+              Checking live camera quota...
+            </div>
+          </div>
+        </div>
+        <a href="subscription.html" class="btn btn-secondary btn-sm">View Plan Options</a>
+      </section>
+
+      <!-- FILTER & SEARCH TOOLBAR -->
+      <section aria-label="Camera Controls Toolbar">
+        <div class="camera-toolbar">
+          <div class="camera-filter-group" role="group" aria-label="Filter cameras by status">
+            <button type="button" class="camera-filter-btn is-active" data-camera-filter="ALL" aria-pressed="true">All</button>
+            <button type="button" class="camera-filter-btn" data-camera-filter="ONLINE" aria-pressed="false">Ready</button>
+            <button type="button" class="camera-filter-btn" data-camera-filter="STREAMING" aria-pressed="false">Capture Active</button>
+            <button type="button" class="camera-filter-btn" data-camera-filter="OFFLINE" aria-pressed="false">Offline</button>
+          </div>
+          <div class="camera-search-wrap">
+            <svg class="icon icon-sm camera-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="11" cy="11" r="8"></circle>
+              <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+            </svg>
+            <input type="search" id="camera-search-input" class="form-input camera-search-input" placeholder="Search camera or device name..." aria-label="Search cameras">
+          </div>
+        </div>
+      </section>
+
+      <!-- MULTI-CAMERA GRID CONTAINER -->
+      <section aria-label="Registered Cameras">
+        <div id="camera-grid" class="camera-grid"></div>
+      </section>
+
+      <!-- =================================================================== -->
+      <!-- PHASE 23.2: ANDROID DEVICES & CAMERA ELIGIBILITY                    -->
+      <!-- =================================================================== -->
+      <section class="camera-panel-section" id="camera-devices-section" aria-labelledby="devices-section-title">
+        <div class="camera-panel-header">
+          <div>
+            <h2 class="camera-panel-title" id="devices-section-title">Android Devices &amp; Camera Eligibility</h2>
+            <p class="camera-panel-subtitle">
+              Inspect Android devices owned by your account, gateway connection and last-seen states, Camera associations, and active credential eligibility. Storage-registered devices are never assumed Camera-ready without active Camera credentials.
+            </p>
+          </div>
+          <div class="camera-panel-controls">
+            <span class="camera-id-mono" id="devices-last-checked">Not refreshed yet</span>
+            <button type="button" id="btn-refresh-devices" class="btn btn-secondary btn-sm">Refresh Devices</button>
+          </div>
+        </div>
+
+        <div class="camera-toolbar" style="margin-bottom: var(--space-md);">
+          <div class="camera-filter-group" role="group" aria-label="Filter Android devices by Camera eligibility">
+            <button type="button" class="camera-filter-btn is-active" data-device-filter="ALL" aria-pressed="true">All Devices</button>
+            <button type="button" class="camera-filter-btn" data-device-filter="ELIGIBLE" aria-pressed="false">Camera-Ready</button>
+            <button type="button" class="camera-filter-btn" data-device-filter="ASSOCIATED" aria-pressed="false">Associated</button>
+            <button type="button" class="camera-filter-btn" data-device-filter="INELIGIBLE" aria-pressed="false">Ineligible / Revoked</button>
+          </div>
+          <div class="camera-search-wrap">
+            <svg class="icon icon-sm camera-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="11" cy="11" r="8"></circle>
+              <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+            </svg>
+            <input type="search" id="device-search-input" class="form-input camera-search-input" placeholder="Search Android host name or eligibility..." aria-label="Search Android devices">
+          </div>
+        </div>
+
+        <div class="camera-summary-strip" id="devices-summary-strip">
+          <span>Owned Devices: <strong id="devices-total-count">0</strong></span>
+          <span>Camera-Ready: <strong id="devices-eligible-count">0</strong></span>
+          <span>Associated: <strong id="devices-associated-count">0</strong></span>
+          <span>Ineligible / Storage-Only: <strong id="devices-ineligible-count">0</strong></span>
+        </div>
+
+        <div id="camera-devices-body">
+          <div class="camera-empty-box">Loading owned Android devices...</div>
+        </div>
+      </section>
+
+      <!-- =================================================================== -->
+      <!-- PHASE 23.2 (A): MULTI-CAMERA HEALTH & SIGNALING DIAGNOSTICS        -->
+      <!-- =================================================================== -->
+      <section class="camera-panel-section" id="camera-diagnostics-section" aria-labelledby="diag-section-title">
+        <div class="camera-panel-header">
+          <div>
+            <h2 class="camera-panel-title" id="diag-section-title">Multi-Camera Health &amp; Signaling Diagnostics</h2>
+            <p class="camera-panel-subtitle">
+              Inspect physical host heartbeat health independently from signaling WebSocket status and active viewer slot occupancy.
+            </p>
+          </div>
+          <div class="camera-panel-controls">
+            <span class="camera-id-mono" id="diagnostics-last-checked">Not refreshed yet</span>
+            <button type="button" id="btn-refresh-diagnostics" class="btn btn-secondary btn-sm">Run Diagnostics</button>
+          </div>
+        </div>
+        <div id="camera-diagnostics-grid" class="camera-diag-grid">
+          <div class="camera-empty-box">Loading host and signaling diagnostics...</div>
+        </div>
+      </section>
+
+      <!-- =================================================================== -->
+      <!-- PHASE 23.2 (B): ACTIVE & RECENT VIEWER SESSIONS + REVOCATION       -->
+      <!-- =================================================================== -->
+      <section class="camera-panel-section" id="camera-sessions-section" aria-labelledby="sessions-section-title">
+        <div class="camera-panel-header">
+          <div>
+            <h2 class="camera-panel-title" id="sessions-section-title">Viewer Sessions &amp; Access Control</h2>
+            <p class="camera-panel-subtitle">
+              Track non-secret viewing authorization records alongside live signaling attachment. A stored database session alone does not indicate an actively rendering browser player.
+            </p>
+          </div>
+          <div class="camera-panel-controls">
+            <button type="button" id="btn-refresh-sessions" class="btn btn-secondary btn-sm">Refresh Sessions</button>
+          </div>
+        </div>
+
+        <div class="camera-filter-bar">
+          <div class="camera-filter-field">
+            <label for="sessions-camera-filter">Camera Scope</label>
+            <select id="sessions-camera-filter" class="form-select">
+              <option value="">All Cameras</option>
+            </select>
+          </div>
+          <div class="camera-filter-field">
+            <label for="sessions-status-filter">Database State</label>
+            <select id="sessions-status-filter" class="form-select">
+              <option value="">All Non-Expired Active</option>
+              <option value="ACTIVE">DB Active</option>
+              <option value="NEGOTIATING">Negotiating</option>
+              <option value="INITIATED">Initiated (CVT Issued)</option>
+              <option value="REVOKED">Revoked</option>
+              <option value="TIMED_OUT">Timed Out / Expired</option>
+              <option value="ENDED">Ended</option>
+              <option value="FAILED">Failed</option>
+            </select>
+          </div>
+          <div>
+            <label class="camera-toggle-label" for="sessions-include-inactive">
+              <input type="checkbox" id="sessions-include-inactive">
+              <span>Include Expired, Revoked &amp; Ended</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="camera-summary-strip" id="sessions-summary-strip">
+          <span>Active DB Records: <strong id="sessions-active-count">0</strong></span>
+          <span>Live Signaling Attached: <strong id="sessions-signaling-count">0</strong></span>
+          <span id="sessions-evaluated-at">Checked: --</span>
+        </div>
+
+        <div id="camera-sessions-body">
+          <div class="camera-empty-box">Loading viewer sessions...</div>
+        </div>
+
+        <div class="camera-pagination-bar">
+          <span class="camera-id-mono" id="sessions-page-indicator">Page 1</span>
+          <div class="camera-panel-controls">
+            <button type="button" id="btn-sessions-prev" class="btn btn-secondary btn-sm" disabled>Previous</button>
+            <button type="button" id="btn-sessions-next" class="btn btn-secondary btn-sm" disabled>Next</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- =================================================================== -->
+      <!-- PHASE 23.2 (C): HISTORICAL USAGE & STREAMING MINUTES ANALYTICS     -->
+      <!-- =================================================================== -->
+      <section class="camera-panel-section" id="camera-usage-section" aria-labelledby="usage-section-title">
+        <div class="camera-panel-header">
+          <div>
+            <h2 class="camera-panel-title" id="usage-section-title">Historical Usage &amp; Streaming Minutes</h2>
+            <p class="camera-panel-subtitle">
+              Reads metered records persisted in <code>CameraUsageRecord</code>. Signaling session wall-clock time is never fabricated into rendered streaming duration.
+            </p>
+          </div>
+          <div class="camera-panel-controls">
+            <button type="button" id="btn-refresh-usage" class="btn btn-secondary btn-sm">Apply Usage Filter</button>
+          </div>
+        </div>
+
+        <div class="camera-filter-bar">
+          <div class="camera-filter-field">
+            <label for="usage-camera-filter">Camera</label>
+            <select id="usage-camera-filter" class="form-select">
+              <option value="">All Cameras</option>
+            </select>
+          </div>
+          <div class="camera-filter-field">
+            <label for="usage-category-filter">Metric Category</label>
+            <select id="usage-category-filter" class="form-select">
+              <option value="ALL">All Categories</option>
+              <option value="STREAMING_SECONDS">Streaming Duration (Seconds)</option>
+              <option value="ACTIVE_CAMERA_HOURS">Active Camera Hours</option>
+              <option value="TURN_RELAY_BYTES">TURN Relay Bytes</option>
+              <option value="STREAM_SESSION_COUNT">Stream Session Count</option>
+            </select>
+          </div>
+          <div class="camera-filter-field">
+            <label for="usage-window-select">Measurement Window</label>
+            <select id="usage-window-select" class="form-select">
+              <option value="30d" selected>Last 30 Days (UTC)</option>
+              <option value="7d">Last 7 Days (UTC)</option>
+              <option value="all">All Recorded Time</option>
+              <option value="custom">Custom UTC Date Range</option>
+            </select>
+          </div>
+          <div class="camera-filter-field" id="usage-custom-from-wrap" hidden>
+            <label for="usage-from-date">From Date (UTC)</label>
+            <input type="date" id="usage-from-date" class="form-input">
+          </div>
+          <div class="camera-filter-field" id="usage-custom-to-wrap" hidden>
+            <label for="usage-to-date">To Date (UTC)</label>
+            <input type="date" id="usage-to-date" class="form-input">
+          </div>
+        </div>
+
+        <div class="alert alert-info" id="usage-metering-banner" style="margin-bottom: var(--space-lg);">
+          <div>
+            <strong id="usage-period-label">Measurement Period: Last 30 Days (UTC)</strong>
+            <div id="usage-metering-notice" style="font-size: var(--font-size-xs); margin-top: 2px;">
+              Checking metered CameraUsageRecord entries...
+            </div>
+          </div>
+        </div>
+
+        <div class="camera-usage-kpis">
+          <div class="camera-kpi-card">
+            <div class="camera-kpi-label">Streaming Minutes</div>
+            <div class="camera-kpi-value" id="stat-usage-minutes">Not Metered</div>
+            <div class="camera-kpi-sub" id="stat-usage-minutes-sub">From STREAMING_SECONDS records</div>
+          </div>
+          <div class="camera-kpi-card">
+            <div class="camera-kpi-label">Active Camera Hours</div>
+            <div class="camera-kpi-value" id="stat-usage-hours">Not Metered</div>
+            <div class="camera-kpi-sub">From ACTIVE_CAMERA_HOURS records</div>
+          </div>
+          <div class="camera-kpi-card">
+            <div class="camera-kpi-label">TURN Relay Bytes</div>
+            <div class="camera-kpi-value" id="stat-usage-turn-bytes">Not Metered</div>
+            <div class="camera-kpi-sub">From TURN_RELAY_BYTES records</div>
+          </div>
+          <div class="camera-kpi-card">
+            <div class="camera-kpi-label">Metered Sessions</div>
+            <div class="camera-kpi-value" id="stat-usage-sessions">Not Metered</div>
+            <div class="camera-kpi-sub" id="stat-usage-entitlement-sub">Plan allowance unaffected</div>
+          </div>
+        </div>
+
+        <div id="camera-usage-body">
+          <div class="camera-empty-box">Loading usage records...</div>
+        </div>
+
+        <div class="camera-pagination-bar">
+          <span class="camera-id-mono" id="usage-page-indicator">Page 1</span>
+          <div class="camera-panel-controls">
+            <button type="button" id="btn-usage-prev" class="btn btn-secondary btn-sm" disabled>Previous</button>
+            <button type="button" id="btn-usage-next" class="btn btn-secondary btn-sm" disabled>Next</button>
+          </div>
+        </div>
+      </section>
+
+    </main>
+  </div><!-- /dashboard-shell-layout -->
+
+  <!-- ===================================================================== -->
+  <!-- MODAL 1: SINGLE-ACTIVE LIVE WEBRTC PLAYER MODAL                       -->
+  <!-- ===================================================================== -->
+  <div class="camera-modal-backdrop" id="camera-player-modal" hidden role="dialog" aria-modal="true" aria-labelledby="player-modal-camera-name">
+    <div class="camera-modal-dialog camera-modal-dialog--player">
+      <div class="camera-player-header">
+        <div>
+          <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+            <h2 class="camera-modal-title" id="player-modal-camera-name" style="margin: 0;">Camera Stream</h2>
+            <span class="camera-status-pill status-offline" id="player-modal-live-pill">Not Viewing</span>
+          </div>
+          <p class="camera-modal-desc" id="player-modal-camera-meta" style="margin-top: 4px;">H.264 Video Only</p>
+        </div>
+        <button type="button" id="btn-close-player-modal" class="camera-close-btn" aria-label="Close live player modal">
+          <svg class="icon icon-md" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
+        </button>
+      </div>
+
+      <div class="camera-player-layout">
+        <div>
+          <div class="camera-viewport-frame" id="camera-viewport-frame">
+            <video id="camera-player-video" class="camera-viewport-video" autoplay playsinline muted></video>
+            <div class="camera-viewport-overlay" id="player-viewport-overlay">
+              <h3 class="camera-viewport-overlay-title" id="player-overlay-title">Initializing Live Session</h3>
+              <p class="camera-viewport-overlay-desc" id="player-overlay-desc">
+                Waiting for signaling authentication, ICE connection, and verified H.264 frames.
+              </p>
+              <div style="display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; margin-top: 8px;">
+                <button type="button" id="btn-player-unblock-play" class="btn btn-primary btn-sm" hidden>Play Stream</button>
+                <button type="button" id="btn-player-retry" class="btn btn-primary btn-sm" hidden>Retry Viewing</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="camera-player-controls">
+            <div class="camera-player-controls-group">
+              <button type="button" id="btn-player-start" class="btn btn-primary btn-sm" hidden>Start Viewing</button>
+              <button type="button" id="btn-player-reconnect" class="btn btn-secondary btn-sm">Reconnect ICE</button>
+              <button type="button" id="btn-player-fullscreen" class="btn btn-secondary btn-sm">Fullscreen</button>
+            </div>
+            <button type="button" id="btn-player-stop" class="btn btn-sm camera-btn-danger">Stop Viewing</button>
+          </div>
+        </div>
+
+        <aside class="camera-telemetry-panel" aria-label="Live Transport Diagnostics">
+          <div>
+            <h3 class="camera-telemetry-block-title">Connection Truth</h3>
+            <div class="camera-truth-panel" style="margin-bottom: 0; background: #FFFFFF;">
+              <div class="camera-truth-row">
+                <span class="camera-truth-label">Android Host</span>
+                <span class="camera-truth-value" id="player-truth-device">Checking</span>
+              </div>
+              <div class="camera-truth-row">
+                <span class="camera-truth-label">Signaling</span>
+                <span class="camera-truth-value" id="player-truth-signaling">Pending</span>
+              </div>
+              <div class="camera-truth-row">
+                <span class="camera-truth-label">ICE Path</span>
+                <span class="camera-truth-value" id="player-truth-transport">Negotiating</span>
+              </div>
+              <div class="camera-truth-row">
+                <span class="camera-truth-label">Encryption</span>
+                <span class="camera-truth-value" id="player-truth-encryption">DTLS-SRTP Pending</span>
+              </div>
+              <div class="camera-truth-row">
+                <span class="camera-truth-label">Playback Gate</span>
+                <span class="camera-truth-value" id="player-truth-playback">Not Viewing</span>
+              </div>
+            </div>
+          </div>
+
+          <div>
+            <h3 class="camera-telemetry-block-title">Inbound WebRTC Stats</h3>
+            <div class="camera-stats-grid">
+              <div class="camera-stat-tile">
+                <span class="camera-stat-tile-label">Bitrate</span>
+                <span class="camera-stat-tile-val" id="stat-media-bitrate">--</span>
+              </div>
+              <div class="camera-stat-tile">
+                <span class="camera-stat-tile-label">Frame Rate</span>
+                <span class="camera-stat-tile-val" id="stat-media-fps">--</span>
+              </div>
+              <div class="camera-stat-tile">
+                <span class="camera-stat-tile-label">Resolution</span>
+                <span class="camera-stat-tile-val" id="stat-media-resolution">--</span>
+              </div>
+              <div class="camera-stat-tile">
+                <span class="camera-stat-tile-label">Frames Decoded</span>
+                <span class="camera-stat-tile-val" id="stat-media-frames">--</span>
+              </div>
+              <div class="camera-stat-tile">
+                <span class="camera-stat-tile-label">Packets Lost</span>
+                <span class="camera-stat-tile-val" id="stat-media-loss">--</span>
+              </div>
+              <div class="camera-stat-tile">
+                <span class="camera-stat-tile-label">Jitter</span>
+                <span class="camera-stat-tile-val" id="stat-media-jitter">--</span>
+              </div>
+            </div>
+          </div>
+
+          <div>
+            <h3 class="camera-telemetry-block-title">Verified Handshake Milestones</h3>
+            <ul class="camera-milestone-list">
+              <li class="camera-milestone-item"><span>Viewing Authorization</span><span class="camera-milestone-badge" id="ms-auth">Pending</span></li>
+              <li class="camera-milestone-item"><span>Signaling Authenticated</span><span class="camera-milestone-badge" id="ms-sig">Pending</span></li>
+              <li class="camera-milestone-item"><span>SDP Negotiated</span><span class="camera-milestone-badge" id="ms-sdp">Pending</span></li>
+              <li class="camera-milestone-item"><span>ICE Connected</span><span class="camera-milestone-badge" id="ms-ice">Pending</span></li>
+              <li class="camera-milestone-item"><span>Video Track Attached</span><span class="camera-milestone-badge" id="ms-track">Pending</span></li>
+              <li class="camera-milestone-item"><span>First Video Frame Rendered</span><span class="camera-milestone-badge" id="ms-frames">Pending</span></li>
+            </ul>
+          </div>
+        </aside>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===================================================================== -->
+  <!-- MODAL 2: REGISTER NEW CAMERA                                          -->
+  <!-- ===================================================================== -->
+  <div class="camera-modal-backdrop" id="camera-register-modal" hidden role="dialog" aria-modal="true" aria-labelledby="register-modal-title">
+    <div class="camera-modal-dialog">
+      <div class="camera-modal-header">
+        <div>
+          <h2 class="camera-modal-title" id="register-modal-title">Register New Camera</h2>
+          <p class="camera-modal-desc">Configure H.264 capture settings and optionally bind an Android host device.</p>
+        </div>
+        <button type="button" class="camera-close-btn" data-action="close-register" aria-label="Close register camera dialog">
+          <svg class="icon icon-md" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
+        </button>
+      </div>
+
+      <form id="camera-register-form">
+        <div class="form-group">
+          <label class="form-label" for="register-camera-name">Camera Name</label>
+          <input type="text" id="register-camera-name" class="form-input" maxlength="64" placeholder="e.g. Front Porch Android Node" required>
+        </div>
+
+        <div class="camera-form-grid-2">
+          <div class="form-group">
+            <label class="form-label" for="register-camera-resolution">Video Resolution</label>
+            <select id="register-camera-resolution" class="form-select">
+              <option value="360p">360p (Low Bandwidth)</option>
+              <option value="480p">480p (Standard)</option>
+              <option value="720p" selected>720p (Balanced HD)</option>
+              <option value="1080p">1080p (High Detail)</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="register-camera-fps">Target FPS (5 to 30)</label>
+            <input type="number" id="register-camera-fps" class="form-input" min="5" max="30" value="15" required>
+          </div>
+        </div>
+
+        <div class="camera-form-grid-2">
+          <div class="form-group">
+            <label class="form-label" for="register-camera-lens">Camera Lens</label>
+            <select id="register-camera-lens" class="form-select">
+              <option value="BACK" selected>Back Camera</option>
+              <option value="FRONT">Front Camera</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="register-camera-device">Owned Android Host (Optional)</label>
+            <select id="register-camera-device" class="form-select">
+              <option value="">Do not bind a host device yet</option>
+            </select>
+          </div>
+        </div>
+
+        <div id="camera-register-error" class="alert alert-error" hidden></div>
+
+        <div class="camera-modal-footer">
+          <button type="button" class="btn btn-secondary" data-action="close-register">Cancel</button>
+          <button type="submit" class="btn btn-primary">Create Camera</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ===================================================================== -->
+  <!-- MODAL 3: EDIT CAMERA SETTINGS                                         -->
+  <!-- ===================================================================== -->
+  <div class="camera-modal-backdrop" id="camera-settings-modal" hidden role="dialog" aria-modal="true" aria-labelledby="settings-modal-title">
+    <div class="camera-modal-dialog">
+      <div class="camera-modal-header">
+        <div>
+          <h2 class="camera-modal-title" id="settings-modal-title">Camera Stream Settings</h2>
+          <p class="camera-modal-desc">Update camera profile and capture configuration (video-only H.264).</p>
+        </div>
+        <button type="button" class="camera-close-btn" data-action="close-settings" aria-label="Close camera settings dialog">
+          <svg class="icon icon-md" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
+        </button>
+      </div>
+
+      <form id="camera-settings-form">
+        <div class="form-group">
+          <label class="form-label" for="settings-camera-name">Camera Name</label>
+          <input type="text" id="settings-camera-name" class="form-input" maxlength="64" required>
+        </div>
+
+        <div class="camera-form-grid-2">
+          <div class="form-group">
+            <label class="form-label" for="settings-camera-resolution">Video Resolution</label>
+            <select id="settings-camera-resolution" class="form-select">
+              <option value="360p">360p</option>
+              <option value="480p">480p</option>
+              <option value="720p">720p</option>
+              <option value="1080p">1080p</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="settings-camera-fps">Target FPS (5 to 30)</label>
+            <input type="number" id="settings-camera-fps" class="form-input" min="5" max="30" required>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label class="form-label" for="settings-camera-lens">Camera Lens</label>
+          <select id="settings-camera-lens" class="form-select">
+            <option value="BACK">Back Camera</option>
+            <option value="FRONT">Front Camera</option>
+          </select>
+        </div>
+
+        <div id="camera-settings-error" class="alert alert-error" hidden></div>
+
+        <div class="camera-modal-footer">
+          <button type="button" class="btn btn-secondary" data-action="close-settings">Cancel</button>
+          <button type="submit" class="btn btn-primary">Save Settings</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ===================================================================== -->
+  <!-- MODAL 4: PAIRING CHALLENGE & HOST BINDING                             -->
+  <!-- ===================================================================== -->
+  <div class="camera-modal-backdrop" id="camera-pairing-modal" hidden role="dialog" aria-modal="true" aria-labelledby="pairing-modal-title">
+    <div class="camera-modal-dialog">
+      <div class="camera-modal-header">
+        <div>
+          <h2 class="camera-modal-title" id="pairing-modal-title">Pairing &amp; Host Binding</h2>
+          <p class="camera-modal-desc" id="pairing-modal-camera-name">Camera Host Binding</p>
+        </div>
+        <button type="button" class="camera-close-btn" data-action="close-pairing" aria-label="Close pairing dialog">
+          <svg class="icon icon-md" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
+        </button>
+      </div>
+
+      <div class="form-group">
+        <div class="form-label">Current Host Binding</div>
+        <div id="pairing-current-device" style="font-size: var(--font-size-body-sm); font-weight: 600; color: var(--color-text-primary); margin-bottom: 8px;">Not bound</div>
+        <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+          <select id="pairing-associate-device-select" class="form-select" style="flex: 1; min-width: 180px;"></select>
+          <button type="button" id="btn-pairing-associate" class="btn btn-secondary btn-sm" style="min-height: 44px;">Bind Host</button>
+          <button type="button" id="btn-pairing-dissociate" class="btn btn-sm camera-btn-danger" hidden>Dissociate</button>
+        </div>
+      </div>
+
+      <hr style="border: 0; border-top: 1px solid var(--color-border-subtle); margin: var(--space-lg) 0;">
+
+      <div>
+        <div class="form-label" style="margin-bottom: 6px;">One-Time Android Pairing Challenge</div>
+        <p class="form-helper" style="margin-bottom: 12px;">
+          Generate a single-use short-lived (10-minute) challenge token to pair ZdexCloud Camera Mode directly from your Android phone. The token stays only in ephemeral browser memory and clears immediately when closed. Once paired, open ZdexCloud on Android in the foreground to start Camera Mode (Android 14+ prohibits silent background camera wakeup).
+        </p>
+        <div id="pairing-status-banner" class="camera-context-note" hidden></div>
+        <div id="pairing-error-box" class="alert alert-error" hidden></div>
+        <button type="button" id="btn-generate-pairing-challenge" class="btn btn-primary btn-sm" style="min-height: 44px;">Generate Pairing Challenge</button>
+
+        <div id="pairing-token-result" hidden style="margin-top: 16px;">
+          <div class="camera-pairing-code-box" id="pairing-token-box"></div>
+          <div id="pairing-token-expiry" class="form-helper" style="margin-bottom: 10px;"></div>
+          <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+            <button type="button" id="btn-copy-pairing-token" class="btn btn-secondary btn-sm" style="min-height: 44px;">Copy Token</button>
+            <button type="button" id="btn-clear-pairing-token" class="btn btn-ghost btn-sm" style="min-height: 44px;">Clear Token</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="camera-modal-footer">
+        <button type="button" class="btn btn-secondary" data-action="close-pairing">Done</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===================================================================== -->
+  <!-- MODAL 5: UNREGISTER CAMERA CONFIRMATION                               -->
+  <!-- ===================================================================== -->
+  <div class="camera-modal-backdrop" id="camera-delete-modal" hidden role="dialog" aria-modal="true" aria-labelledby="delete-modal-title">
+    <div class="camera-modal-dialog">
+      <div class="camera-modal-header">
+        <div>
+          <h2 class="camera-modal-title" id="delete-modal-title">Unregister Camera</h2>
+          <p class="camera-modal-desc">This revokes camera viewing tokens and removes <strong id="delete-camera-name"></strong> from your account.</p>
+        </div>
+        <button type="button" class="camera-close-btn" data-action="close-delete" aria-label="Close unregister camera dialog">
+          <svg class="icon icon-md" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
+        </button>
+      </div>
+
+      <div class="alert alert-warning" style="margin-bottom: var(--space-md);">
+        Storage Node servers bound to your Android phone remain completely unaffected.
+      </div>
+
+      <div class="form-group" style="margin-bottom: var(--space-md);">
+        <label class="form-label" for="delete-camera-confirm-input">
+          Type <code id="delete-camera-expected-phrase">DELETE</code> to confirm
+        </label>
+        <input type="text" id="delete-camera-confirm-input" class="form-input" autocomplete="off" placeholder="Enter exact confirmation phrase">
+      </div>
+
+      <div id="camera-delete-error" class="alert alert-error" hidden></div>
+
+      <div class="camera-modal-footer">
+        <button type="button" class="btn btn-secondary" data-action="close-delete">Cancel</button>
+        <button type="button" id="btn-confirm-delete-camera" class="btn btn-sm camera-btn-danger" disabled>Unregister Camera</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===================================================================== -->
+  <!-- MODAL 6: REMOTE VIEWING SESSION REVOCATION CONFIRMATION               -->
+  <!-- ===================================================================== -->
+  <div class="camera-modal-backdrop" id="camera-revoke-session-modal" hidden role="dialog" aria-modal="true" aria-labelledby="revoke-session-modal-title">
+    <div class="camera-modal-dialog">
+      <div class="camera-modal-header">
+        <div>
+          <h2 class="camera-modal-title" id="revoke-session-modal-title">Revoke Viewing Session</h2>
+          <p class="camera-modal-desc">Terminate this viewing token and sever only its attached WebRTC signaling socket.</p>
+        </div>
+        <button type="button" class="camera-close-btn" data-action="close-revoke-session" aria-label="Close session revocation dialog">
+          <svg class="icon icon-md" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
+        </button>
+      </div>
+
+      <div class="camera-truth-panel">
+        <div class="camera-truth-row">
+          <span class="camera-truth-label">Camera</span>
+          <span class="camera-truth-value" id="revoke-session-camera-name">--</span>
+        </div>
+        <div class="camera-truth-row">
+          <span class="camera-truth-label">Session Ref</span>
+          <span class="camera-truth-value" id="revoke-session-ref">--</span>
+        </div>
+        <div class="camera-truth-row">
+          <span class="camera-truth-label">Current State</span>
+          <span class="camera-truth-value" id="revoke-session-state">--</span>
+        </div>
+        <div class="camera-truth-row">
+          <span class="camera-truth-label">Expires</span>
+          <span class="camera-truth-value" id="revoke-session-expires">--</span>
+        </div>
+      </div>
+
+      <div class="alert alert-info" style="margin-bottom: var(--space-md);">
+        Revoking this session closes only the selected viewer connection. Physical Android Camera capture and other active viewer sessions stay running unless stopped separately.
+      </div>
+
+      <div class="form-group" style="margin-bottom: var(--space-md);">
+        <label class="form-label" for="revoke-session-reason-input">Revocation Reason (Optional)</label>
+        <input type="text" id="revoke-session-reason-input" class="form-input" maxlength="128" value="REVOKED_BY_OWNER" placeholder="e.g. REVOKED_BY_OWNER">
+      </div>
+
+      <div id="camera-revoke-session-error" class="alert alert-error" hidden></div>
+
+      <div class="camera-modal-footer">
+        <button type="button" class="btn btn-secondary" data-action="close-revoke-session">Cancel</button>
+        <button type="button" id="btn-confirm-revoke-session" class="btn btn-sm camera-btn-danger">Confirm Revoke Session</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===================================================================== -->
+  <!-- MODAL 6B: REMOTE CAMERA START / STOP CONFIRMATION (PHASE 23.6)        -->
+  <!-- ===================================================================== -->
+  <div class="camera-modal-backdrop" id="camera-command-modal" hidden role="dialog" aria-modal="true" aria-labelledby="command-modal-title">
+    <div class="camera-modal-dialog">
+      <div class="camera-modal-header">
+        <div>
+          <h2 class="camera-modal-title" id="command-modal-title">Confirm Camera Lifecycle Command</h2>
+          <p class="camera-modal-desc" id="command-modal-desc">Request remote Android Camera lifecycle action.</p>
+        </div>
+        <button type="button" class="camera-close-btn" data-action="close-command-modal" aria-label="Close lifecycle command dialog">
+          <svg class="icon icon-md" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
+        </button>
+      </div>
+
+      <div class="camera-truth-panel">
+        <div class="camera-truth-row">
+          <span class="camera-truth-label">Target Camera</span>
+          <span class="camera-truth-value" id="command-modal-camera-name">--</span>
+        </div>
+        <div class="camera-truth-row">
+          <span class="camera-truth-label">Safe Camera Ref</span>
+          <span class="camera-truth-value" id="command-modal-camera-ref">--</span>
+        </div>
+        <div class="camera-truth-row">
+          <span class="camera-truth-label">Bound Host Device</span>
+          <span class="camera-truth-value" id="command-modal-device-name">--</span>
+        </div>
+        <div class="camera-truth-row">
+          <span class="camera-truth-label">Current Status</span>
+          <span class="camera-truth-value" id="command-modal-current-status">--</span>
+        </div>
+      </div>
+
+      <div id="command-modal-warning" class="alert alert-info" style="margin-bottom: var(--space-md);">
+        Remote lifecycle commands affect Android Camera capture only. Storage server services stay unaffected, and command acceptance awaits Android host confirmation.
+      </div>
+
+      <div id="camera-command-error" class="alert alert-error" hidden></div>
+
+      <div class="camera-modal-footer">
+        <button type="button" class="btn btn-secondary" data-action="close-command-modal">Cancel</button>
+        <button type="button" id="btn-confirm-camera-command" class="btn btn-primary">Confirm Command</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===================================================================== -->
+  <!-- MODAL 7: CAMERA ONBOARDING & ANDROID FOREGROUND PAIRING GUIDE         -->
+  <!-- ===================================================================== -->
+  <div class="camera-modal-backdrop" id="camera-onboarding-modal" hidden role="dialog" aria-modal="true" aria-labelledby="onboarding-modal-title">
+    <div class="camera-modal-dialog camera-modal-dialog--wide">
+      <div class="camera-modal-header">
+        <div>
+          <h2 class="camera-modal-title" id="onboarding-modal-title">Camera Setup, Pairing &amp; Foreground Activation</h2>
+          <p class="camera-modal-desc">Follow these four steps using your owned ZdexCloud account and Android device.</p>
+        </div>
+        <button type="button" class="camera-close-btn" data-action="close-onboarding" aria-label="Close setup guide dialog">
+          <svg class="icon icon-md" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
+        </button>
+      </div>
+
+      <div class="camera-onboarding-steps">
+        <div class="camera-onboarding-step">
+          <span class="camera-step-num">1</span>
+          <h3 class="camera-callout-title">Register a Camera Slot</h3>
+          <p class="camera-callout-desc">Create a camera entry matching your active plan camera slot allowance and pick H.264 video preferences (360p to 1080p, 5 to 30 fps).</p>
+        </div>
+        <div class="camera-onboarding-step">
+          <span class="camera-step-num">2</span>
+          <h3 class="camera-callout-title">Bind or Pair Your Android Host</h3>
+          <p class="camera-callout-desc">Bind an enrolled active device owned by your account, or open Pairing &amp; Host Binding to issue a single-use 10-minute pairing token consumed in the Android app.</p>
+        </div>
+        <div class="camera-onboarding-step">
+          <span class="camera-step-num">3</span>
+          <h3 class="camera-callout-title">Start Camera Mode in Foreground</h3>
+          <p class="camera-callout-desc">Android 14+ blocks silent background camera startup. Open ZdexCloud visibly on your phone and tap Start Camera Mode. Android shows a persistent service notification and system green camera indicator while active.</p>
+        </div>
+        <div class="camera-onboarding-step">
+          <span class="camera-step-num">4</span>
+          <h3 class="camera-callout-title">Verify Readiness &amp; Live Playback</h3>
+          <p class="camera-callout-desc">Confirm the camera card reaches Ready or Capture Active, then open View Live Stream. Playback shows Live Video Verified only once encrypted H.264 frames decode in your browser.</p>
+        </div>
+      </div>
+
+      <div class="camera-truth-panel">
+        <div class="camera-truth-row">
+          <span class="camera-truth-label">Expired Pairing Token</span>
+          <span class="camera-truth-value">Regenerate after 10 minutes (`PAIRING_TOKEN_EXPIRED`)</span>
+        </div>
+        <div class="camera-truth-row">
+          <span class="camera-truth-label">Token Already Used / Invalid</span>
+          <span class="camera-truth-value">Tokens are single-use (`INVALID_PAIRING_TOKEN`)</span>
+        </div>
+        <div class="camera-truth-row">
+          <span class="camera-truth-label">Revoked Android Credential</span>
+          <span class="camera-truth-value">Sign in and re-enroll Android host (`DEVICE_REVOKED`)</span>
+        </div>
+        <div class="camera-truth-row">
+          <span class="camera-truth-label">Ownership Conflict</span>
+          <span class="camera-truth-value">Device must belong to the same ZdexCloud account</span>
+        </div>
+      </div>
+
+      <div class="camera-modal-footer">
+        <button type="button" class="btn btn-secondary" data-action="close-onboarding">Close Guide</button>
+        <button type="button" class="btn btn-primary" data-action="open-register-from-guide">Register Camera</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- TOAST NOTIFICATIONS -->
+  <div id="camera-toast-container" class="camera-toast-container" aria-live="polite"></div>
+
+  <!-- DASHBOARD CONTACT CTA -->
+  <section class="dashboard-contact-cta" aria-labelledby="dashboard-contact-cta-title">
+    <div class="container">
+      <div class="dashboard-contact-cta-card">
+        <div class="dashboard-contact-cta-content">
+          <div class="dashboard-contact-cta-icon" aria-hidden="true">
+            <svg class="icon icon-md" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
+            </svg>
+          </div>
+          <div>
+            <h2 id="dashboard-contact-cta-title" class="dashboard-contact-cta-title">Need help with ZdexCloud?</h2>
+            <p class="dashboard-contact-cta-desc">Contact our support team if you have questions or need assistance with your cameras or storage servers.</p>
+          </div>
+        </div>
+        <div class="dashboard-contact-cta-action">
+          <a href="contact.html" class="btn btn-primary dashboard-contact-cta-btn">Contact Us</a>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- FOOTER -->
+  <footer class="site-footer">
+    <div class="container">
+      <div class="footer-grid">
+        <div class="footer-brand-col">
+          <a href="../index.html" class="brand-mark brand-mark--light" aria-label="ZdexCloud Homepage">
+            <span class="brand-icon">
+              <svg class="icon icon-md" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="2" y="2" width="20" height="8" rx="2" ry="2"></rect>
+                <rect x="2" y="14" width="20" height="8" rx="2" ry="2"></rect>
+                <line x1="6" y1="6" x2="6.01" y2="6"></line>
+                <line x1="6" y1="18" x2="6.01" y2="18"></line>
+              </svg>
+            </span>
+            <span>ZdexCloud</span>
+          </a>
+          <p class="footer-tagline">
+            Personal infrastructure created from hardware you already own. Securely host remotely accessible personal file servers and cameras.
+          </p>
+        </div>
+
+        <div>
+          <h4 class="footer-col-title">Product</h4>
+          <ul class="footer-link-list">
+            <li><a href="product.html" class="footer-link">Product Overview</a></li>
+            <li><a href="how-it-works.html" class="footer-link">How It Works</a></li>
+            <li><a href="pricing.html" class="footer-link">Pricing</a></li>
+            <li><a href="get-started.html" class="footer-link">Get Started</a></li>
+          </ul>
+        </div>
+
+        <div>
+          <h4 class="footer-col-title">Resources</h4>
+          <ul class="footer-link-list">
+            <li><a href="documentation.html" class="footer-link">Documentation</a></li>
+            <li><a href="faq.html" class="footer-link">FAQ &amp; Help</a></li>
+            <li><a href="server-access.html" class="footer-link">Server Discovery</a></li>
+          </ul>
+        </div>
+
+        <div>
+          <h4 class="footer-col-title">Company</h4>
+          <ul class="footer-link-list">
+            <li><a href="about.html" class="footer-link">About ZdexCloud</a></li>
+            <li><a href="contact.html" class="footer-link">Contact Support</a></li>
+          </ul>
+        </div>
+
+        <div>
+          <h4 class="footer-col-title">Legal</h4>
+          <ul class="footer-link-list">
+            <li><a href="terms.html" class="footer-link">Terms of Service</a></li>
+            <li><a href="privacy.html" class="footer-link">Privacy Policy</a></li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="footer-bottom">
+        <div>&copy; 2026 ZdexCloud Personal File Server Platform. All rights reserved.</div>
+        <div class="footer-tech-tag">Personal Remote Infrastructure &bull; Self-Hosted Host Nodes</div>
+      </div>
+    </div>
+  </footer>
+
+  <!-- SCRIPTS (Strict external script-src 'self') -->
+  <script src="../js/motion.js"></script>
+  <script src="../js/auth.js"></script>
+  <script src="../js/notification-center.js"></script>
+  <script src="../js/main.js"></script>
+  <script src="../js/camera-api.js"></script>
+  <script src="../js/camera-signaling-client.js"></script>
+  <script src="../js/camera-webrtc-receiver.js"></script>
+  <script src="../js/camera-receiver-mount.js"></script>
+  <script src="../js/camera-dashboard.js"></script>
+
+</body>
+</html>

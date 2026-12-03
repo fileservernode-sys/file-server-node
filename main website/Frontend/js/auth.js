@@ -93,9 +93,14 @@ if (typeof window !== 'undefined' && 'BroadcastChannel' in window) {
         _sessionIssuedAt = null;
         cleanupLegacyStorage();
         try { localStorage.removeItem(USER_STORAGE_KEY); } catch (_) {}
+        try {
+          window.dispatchEvent(new CustomEvent('zdex:auth-session-ended', { detail: { reason: 'LOGOUT' } }));
+        } catch (_) {}
         const currentPath = window.location.pathname;
         const isProtectedPage = currentPath.includes('dashboard') ||
                                 currentPath.includes('servers') ||
+                                currentPath.includes('cameras') ||
+                                currentPath.includes('camera-details') ||
                                 currentPath.includes('subscription') ||
                                 currentPath.includes('transactions') ||
                                 currentPath.includes('invoices') ||
@@ -237,10 +242,15 @@ function handleSessionExpired(reason = 'Your session has expired. Please sign in
 
   clearSession();
   broadcastAuthEvent('CUSTOMER_LOGGED_OUT');
+  try {
+    window.dispatchEvent(new CustomEvent('zdex:auth-session-ended', { detail: { reason: 'SESSION_EXPIRED' } }));
+  } catch (_) {}
 
   const currentPath = window.location.pathname;
   const isProtectedPage = currentPath.includes('dashboard') ||
                           currentPath.includes('servers') ||
+                          currentPath.includes('cameras') ||
+                          currentPath.includes('camera-details') ||
                           currentPath.includes('subscription') ||
                           currentPath.includes('transactions') ||
                           currentPath.includes('invoices') ||
@@ -300,10 +310,16 @@ function checkSessionWarning() {
         <div style="font-weight: 600; color: #F59E0B; margin-bottom: 2px;">Session Notice</div>
         <div>Your session will expire in ${remainingMins} minute${remainingMins > 1 ? 's' : ''}. Please save your work or sign in again.</div>
       </div>
-      <button type="button" onclick="this.parentElement.remove()" style="background: none; border: none; color: #94A3B8; cursor: pointer; padding: 2px;" aria-label="Dismiss warning">
+      <button type="button" class="zdex-session-warning-dismiss" style="background: none; border: none; color: #94A3B8; cursor: pointer; padding: 2px;" aria-label="Dismiss warning">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
       </button>
     `;
+    const dismissBtn = banner.querySelector('.zdex-session-warning-dismiss');
+    if (dismissBtn) {
+      dismissBtn.addEventListener('click', () => {
+        banner.remove();
+      });
+    }
   }
 }
 
@@ -378,7 +394,7 @@ async function initSession(forceRefresh = false) {
 // CENTRAL API CLIENT WRAPPER (HttpOnly Cookies + CSRF Header + 401 Interception)
 // -----------------------------------------------------------------------------
 
-async function apiRequestInternal(endpoint, method = 'GET', body = null, isRetry = false) {
+async function apiRequestInternal(endpoint, method = 'GET', body = null, isRetry = false, requestOptions = null) {
   const headers = { 'Content-Type': 'application/json' };
   const upperMethod = method.toUpperCase();
   const isStateChanging = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(upperMethod);
@@ -394,6 +410,10 @@ async function apiRequestInternal(endpoint, method = 'GET', body = null, isRetry
     credentials: 'include' // Transmits HttpOnly __Host-zdex_session cookie
   };
 
+  if (requestOptions && requestOptions.signal) {
+    options.signal = requestOptions.signal;
+  }
+
   if (body) {
     options.body = typeof body === 'string' ? body : JSON.stringify(body);
   }
@@ -408,6 +428,20 @@ async function apiRequestInternal(endpoint, method = 'GET', body = null, isRetry
 
   for (let i = 0; i < candidates.length; i++) {
     const base = candidates[i];
+    if (options.signal && options.signal.aborted) {
+      return {
+        ok: false,
+        aborted: true,
+        status: 0,
+        data: {
+          success: false,
+          error: {
+            code: 'REQUEST_ABORTED',
+            message: 'Request cancelled.'
+          }
+        }
+      };
+    }
     try {
       const res = await fetch(`${base}${endpoint}`, options);
       if (res.status === 404 && i < candidates.length - 1) {
@@ -434,7 +468,7 @@ async function apiRequestInternal(endpoint, method = 'GET', body = null, isRetry
         if (errCode === 'FORBIDDEN' || errCode === 'CSRF_TOKEN_MISSING' || errCode === 'CSRF_TOKEN_INVALID') {
           const authCheck = await initSession(true);
           if (authCheck.authenticated && _inMemoryCsrfToken) {
-            return apiRequestInternal(endpoint, method, body, true);
+            return apiRequestInternal(endpoint, method, body, true, requestOptions);
           }
         }
       }
@@ -446,6 +480,20 @@ async function apiRequestInternal(endpoint, method = 'GET', body = null, isRetry
 
       return { ok: res.ok, status: res.status, data: json };
     } catch (err) {
+      if (err && err.name === 'AbortError') {
+        return {
+          ok: false,
+          aborted: true,
+          status: 0,
+          data: {
+            success: false,
+            error: {
+              code: 'REQUEST_ABORTED',
+              message: 'Request cancelled.'
+            }
+          }
+        };
+      }
       if (i < candidates.length - 1) {
         continue;
       }
@@ -466,8 +514,8 @@ async function apiRequestInternal(endpoint, method = 'GET', body = null, isRetry
 }
 
 // Public API Request Wrapper
-async function apiRequest(endpoint, method = 'GET', body = null) {
-  return apiRequestInternal(endpoint, method, body, false);
+async function apiRequest(endpoint, method = 'GET', body = null, requestOptions = null) {
+  return apiRequestInternal(endpoint, method, body, false, requestOptions);
 }
 
 if (typeof window !== 'undefined') {
