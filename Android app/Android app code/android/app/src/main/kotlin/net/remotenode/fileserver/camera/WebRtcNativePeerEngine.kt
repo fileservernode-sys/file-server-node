@@ -3,7 +3,6 @@ package net.remotenode.fileserver.camera
 import android.content.Context
 import android.util.Log
 import org.json.JSONObject
-import org.webrtc.CodecSpecificInfoH264
 import org.webrtc.DefaultVideoDecoderFactory
 import org.webrtc.EglBase
 import org.webrtc.EncodedImage
@@ -590,11 +589,10 @@ class PreEncodedH264WebRtcEncoder(
             .setEncodedHeight(encodedHeight)
             .setCaptureTimeNs(unit.presentationTimeNs)
             .setFrameType(frameType)
-            .setCompleteFrame(true)
             .createEncodedImage()
 
         return try {
-            cb.onEncodedFrame(image, CodecSpecificInfoH264())
+            cb.onEncodedFrame(image, VideoEncoder.CodecSpecificInfoH264())
             onEncodedUnitDelivered(sessionId, expectedGeneration)
             VideoCodecStatus.OK
         } catch (e: Exception) {
@@ -613,7 +611,7 @@ class PreEncodedH264WebRtcEncoder(
 
     override fun getImplementationName(): String = "ZdexPreEncodedH264Bridge"
 
-    override fun createNativeVideoEncoder(): Long = 0L
+    override fun createNative(webrtcEnvRef: Long): Long = 0L
 
     override fun isHardwareEncoder(): Boolean = isHardwareBacked
 }
@@ -684,7 +682,8 @@ class PreEncodedH264EncoderFactory(
                 "profile-level-id" to "42e01f",
                 "level-asymmetry-allowed" to "1",
                 "packetization-mode" to "1"
-            )
+            ),
+            emptyList()
         )
     )
 }

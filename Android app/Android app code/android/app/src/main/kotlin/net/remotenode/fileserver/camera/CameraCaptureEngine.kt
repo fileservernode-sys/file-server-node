@@ -95,29 +95,31 @@ class CameraCaptureEngine(
     private var backgroundThread: HandlerThread? = null
     private var backgroundHandler: Handler? = null
 
-    @Volatile
-    private var encodedVideoSink: EncodedVideoSink? = null
+    // Multi-consumer fan-out sink preserving single Camera2/MediaCodec pipeline (Phase 24.3)
+    private val compositeVideoSink = CompositeEncodedVideoSink()
 
     @Volatile
     private var latestSpsPpsConfig: ByteArray? = null
 
     fun attachEncodedVideoSink(sink: EncodedVideoSink) {
-        encodedVideoSink = sink
-        latestSpsPpsConfig?.let { cfg ->
-            val gen = coordinator.activeContext?.generation ?: 0
-            if (gen > 0) {
-                try {
-                    sink.onSpsPpsConfig(gen, cfg)
-                } catch (_: Exception) {}
+        val added = compositeVideoSink.addSink(sink)
+        if (added) {
+            latestSpsPpsConfig?.let { cfg ->
+                val gen = coordinator.activeContext?.generation ?: 0
+                if (gen > 0) {
+                    try {
+                        sink.onSpsPpsConfig(gen, cfg.copyOf())
+                    } catch (_: Exception) {}
+                }
             }
         }
     }
 
     fun detachEncodedVideoSink(sink: EncodedVideoSink) {
-        if (encodedVideoSink === sink) {
-            encodedVideoSink = null
-        }
+        compositeVideoSink.removeSink(sink)
     }
+
+    fun attachedVideoSinkCount(): Int = compositeVideoSink.sinkCount()
 
     fun requestKeyFrameForGeneration(expectedGeneration: Int? = null): Boolean {
         val ctx = coordinator.activeContext ?: return false
@@ -382,7 +384,7 @@ class CameraCaptureEngine(
                                 val copy = spsPpsData.copyOf()
                                 latestSpsPpsConfig = copy
                                 try {
-                                    encodedVideoSink?.onSpsPpsConfig(sessionCtx.generation, copy)
+                                    compositeVideoSink.onSpsPpsConfig(sessionCtx.generation, copy)
                                 } catch (e: Exception) {
                                     Log.w(TAG, "Non-fatal sink SPS/PPS forwarding error: ${e.message}")
                                 }
@@ -391,7 +393,7 @@ class CameraCaptureEngine(
                             override fun onEncodedFrame(data: ByteArray, isKeyFrame: Boolean, timestampUs: Long) {
                                 if (!coordinator.isGenerationActive(sessionCtx)) return
                                 try {
-                                    encodedVideoSink?.onEncodedVideoFrame(
+                                    compositeVideoSink.onEncodedVideoFrame(
                                         EncodedVideoFramePacket(
                                             captureGeneration = sessionCtx.generation,
                                             spsPpsConfig = latestSpsPpsConfig,
@@ -789,7 +791,7 @@ class CameraCaptureEngine(
             ctx.releaseAll()
             latestSpsPpsConfig = null
             try {
-                encodedVideoSink?.onCaptureGenerationInvalidated(ctx.generation, "CAPTURE_STOPPED")
+                compositeVideoSink.onCaptureGenerationInvalidated(ctx.generation, "CAPTURE_STOPPED")
             } catch (_: Exception) {}
         }
 
@@ -858,6 +860,7 @@ class CameraCaptureEngine(
             surfaceTexture.setDefaultBufferSize(sessionCtx.width, sessionCtx.height)
             val newPreviewSrf = Surface(surfaceTexture)
 
+            val camera = sessionCtx.cameraDevice
             val newBarrier = SessionClosureBarrier(
                 generation = sessionCtx.generation,
                 sessionIndex = 1,
@@ -869,7 +872,6 @@ class CameraCaptureEngine(
             )
             camera?.let { newBarrier.bindOwningDevice(it, sessionCtx.generation) }
 
-            val camera = sessionCtx.cameraDevice
             if (camera != null && coordinator.isGenerationActive(sessionCtx)) {
                 // CameraDevice is opened: configure a replacement session with the new preview surface (+ encoder if active)
                 val newSurfaces = mutableListOf<Surface>(newPreviewSrf)

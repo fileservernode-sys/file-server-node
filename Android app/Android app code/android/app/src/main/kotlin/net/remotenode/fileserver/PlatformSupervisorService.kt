@@ -452,6 +452,205 @@ class PlatformSupervisorService : Service() {
             CameraMediaSessionCoordinator(peerAdapter = nativeWebRtcPeerAdapter)
         }
 
+        // Local encrypted spool recording foundation lifecycle ownership (Phase 24.3 / 24.4)
+        private val recordingLifecycleLock = Any()
+
+        @Volatile
+        var activeLocalRecordingPipeline: net.remotenode.fileserver.camera.LocalRecordingPipeline? = null
+            private set
+
+        @Volatile
+        var activeRecordingUploadCoordinator: net.remotenode.fileserver.camera.RecordingUploadCoordinator? = null
+            private set
+
+        @Volatile
+        var authenticatedRecordingUserId: String? = null
+            private set
+
+        fun attachActiveLocalRecordingPipeline(
+            pipeline: net.remotenode.fileserver.camera.LocalRecordingPipeline
+        ) {
+            synchronized(recordingLifecycleLock) {
+                activeLocalRecordingPipeline = pipeline
+            }
+        }
+
+        fun detachActiveLocalRecordingPipeline(
+            pipeline: net.remotenode.fileserver.camera.LocalRecordingPipeline
+        ) {
+            synchronized(recordingLifecycleLock) {
+                if (activeLocalRecordingPipeline === pipeline) {
+                    activeLocalRecordingPipeline = null
+                }
+            }
+        }
+
+        fun attachActiveRecordingUploadCoordinator(
+            coordinator: net.remotenode.fileserver.camera.RecordingUploadCoordinator
+        ) {
+            synchronized(recordingLifecycleLock) {
+                if (activeRecordingUploadCoordinator !== coordinator) {
+                    activeRecordingUploadCoordinator?.cancelPendingAndActive("COORDINATOR_REPLACED")
+                }
+                activeRecordingUploadCoordinator = coordinator
+            }
+        }
+
+        fun detachActiveRecordingUploadCoordinator(
+            coordinator: net.remotenode.fileserver.camera.RecordingUploadCoordinator
+        ) {
+            synchronized(recordingLifecycleLock) {
+                if (activeRecordingUploadCoordinator === coordinator) {
+                    activeRecordingUploadCoordinator = null
+                }
+            }
+        }
+
+        /**
+         * Initializes and attaches a [RecordingUploadCoordinator] owned by the existing supervisor
+         * lifecycle, binding uploads strictly to the authenticated account + persisted device credential.
+         */
+        fun ensureRecordingUploadCoordinator(
+            context: Context,
+            cameraId: String,
+            spoolStore: net.remotenode.fileserver.camera.EncryptedSpoolStore =
+                net.remotenode.fileserver.camera.EncryptedSpoolStore.fromContext(context.applicationContext),
+            eventListener: net.remotenode.fileserver.camera.RecordingUploadEventListener? = null
+        ): net.remotenode.fileserver.camera.RecordingUploadCoordinator {
+            val appCtx = context.applicationContext
+            val coordinator = net.remotenode.fileserver.camera.RecordingUploadCoordinator(
+                spoolStore = spoolStore,
+                bindingProvider = net.remotenode.fileserver.camera.RecordingUploadBindingProvider {
+                    val userId = authenticatedRecordingUserId ?: return@RecordingUploadBindingProvider null
+                    val cfg = RemoteNodeServerService.getPersistedTunnelConfig(appCtx)
+                    val deviceId = cfg["deviceId"] ?: return@RecordingUploadBindingProvider null
+                    val apiBaseUrl = cfg["apiBaseUrl"] ?: return@RecordingUploadBindingProvider null
+                    val credential = cfg["deviceCredential"] ?: return@RecordingUploadBindingProvider null
+                    net.remotenode.fileserver.camera.RecordingUploadBinding(
+                        userId = userId,
+                        deviceId = deviceId,
+                        cameraId = cameraId,
+                        apiBaseUrl = apiBaseUrl,
+                        deviceCredential = credential
+                    )
+                },
+                listener = eventListener
+            )
+            attachActiveRecordingUploadCoordinator(coordinator)
+            return coordinator
+        }
+
+        fun onLocalSpoolSegmentSealed(
+            record: net.remotenode.fileserver.camera.LocalSpoolSegmentRecord
+        ) {
+            val coordinator = synchronized(recordingLifecycleLock) { activeRecordingUploadCoordinator }
+            coordinator?.enqueueSealedSegment(record)
+        }
+
+        fun cancelActiveRecordingUploads(reason: String) {
+            val coordinator = synchronized(recordingLifecycleLock) { activeRecordingUploadCoordinator }
+            try {
+                coordinator?.cancelPendingAndActive(reason)
+            } catch (_: Exception) {}
+        }
+
+        fun stopActiveLocalRecording(reason: String) {
+            val pipeline = synchronized(recordingLifecycleLock) { activeLocalRecordingPipeline }
+            try {
+                pipeline?.stopRecording(reason = reason, awaitDrainMs = 1500L)
+            } catch (_: Exception) {}
+        }
+
+        /**
+         * Account switch / authentication update hook (Phase 24.3).
+         * Stops any active recording belonging to the previous user without destroying their
+         * encrypted pending spool (requires original owner re-auth to access) and blocks the
+         * new user from accessing prior account data.
+         */
+        fun onAuthenticatedAccountChanged(newUserId: String?) {
+            val trimmed = newUserId?.trim()?.ifEmpty { null }
+            val previous: String?
+            synchronized(recordingLifecycleLock) {
+                previous = authenticatedRecordingUserId
+                authenticatedRecordingUserId = trimmed
+            }
+            if (previous != null && previous != trimmed) {
+                cancelActiveRecordingUploads("ACCOUNT_CHANGED")
+                stopActiveLocalRecording("ACCOUNT_CHANGED")
+            }
+        }
+
+        /**
+         * Explicit sign-out / session clearance hook (Phase 24.3).
+         * Immediately halts any active local recording & pending cloud uploads while preserving ZdexCloud Storage.
+         */
+        fun onAccountSessionCleared(context: Context? = null) {
+            synchronized(recordingLifecycleLock) {
+                authenticatedRecordingUserId = null
+            }
+            cancelActiveRecordingUploads("ACCOUNT_SESSION_CLEARED")
+            stopActiveLocalRecording("ACCOUNT_SESSION_CLEARED")
+            context?.let {
+                try {
+                    activeCameraEngine?.let { engine ->
+                        synchronized(recordingLifecycleLock) {
+                            activeLocalRecordingPipeline?.let { pipe ->
+                                engine.detachEncodedVideoSink(pipe)
+                            }
+                        }
+                    }
+                } catch (_: Exception) {}
+            }
+        }
+
+        /**
+         * Camera unlinking or explicit deletion hook (Phase 24.3 / 24.4).
+         * Stops active recording & upload queue for [cameraId], purges its encrypted spool & manifest cleanly,
+         * preserves unrelated sibling cameras' spools, and deletes the Keystore alias only if zero
+         * cameras remain under [userId].
+         */
+        fun onCameraUnlinkedOrDeleted(
+            context: Context,
+            userId: String,
+            cameraId: String,
+            spoolStore: net.remotenode.fileserver.camera.EncryptedSpoolStore =
+                net.remotenode.fileserver.camera.EncryptedSpoolStore.fromContext(context.applicationContext)
+        ) {
+            cancelActiveRecordingUploads("CAMERA_UNLINKED_OR_DELETED")
+            val activePipeline = synchronized(recordingLifecycleLock) { activeLocalRecordingPipeline }
+            if (activePipeline != null &&
+                activePipeline.currentUserId == userId &&
+                activePipeline.currentCameraId == cameraId
+            ) {
+                try {
+                    activePipeline.stopRecording("CAMERA_UNLINKED_OR_DELETED", awaitDrainMs = 1500L)
+                    activeCameraEngine?.detachEncodedVideoSink(activePipeline)
+                } catch (_: Exception) {}
+            }
+            spoolStore.purgeCameraSpool(userId = userId, cameraId = cameraId)
+        }
+
+        /**
+         * Device unlinking or cross-account re-enrollment hook (Phase 24.3 / 24.4).
+         * Halts recording & uploads, purges all pending spool files for [previousUserId], and deletes
+         * its `zdex_rec_spool_<userIdHash>` Keystore alias.
+         */
+        fun onDeviceUnlinkedOrReEnrolled(
+            context: Context,
+            previousUserId: String,
+            spoolStore: net.remotenode.fileserver.camera.EncryptedSpoolStore =
+                net.remotenode.fileserver.camera.EncryptedSpoolStore.fromContext(context.applicationContext)
+        ) {
+            synchronized(recordingLifecycleLock) {
+                if (authenticatedRecordingUserId == previousUserId) {
+                    authenticatedRecordingUserId = null
+                }
+            }
+            cancelActiveRecordingUploads("DEVICE_UNLINKED_OR_REENROLLED")
+            stopActiveLocalRecording("DEVICE_UNLINKED_OR_REENROLLED")
+            spoolStore.purgeAccountSpoolAndInvalidateKey(previousUserId)
+        }
+
         @Volatile
         private var cameraSignalingClient: CameraSignalingClient? = null
 
@@ -1316,6 +1515,11 @@ class PlatformSupervisorService : Service() {
                 uiResourceTelemetryListener?.onResourceTelemetryChanged(snapshot)
             } catch (_: Exception) {}
 
+            if (snapshot.memoryLevel == net.remotenode.fileserver.camera.MemoryPressureLevel.WARNING) {
+                // Protect Camera2 and live WebRTC on memory pressure by halting only local recording
+                stopActiveLocalRecording("MEMORY_PRESSURE")
+            }
+
             if (snapshot.thermalLevel != ThermalPressureLevel.CRITICAL) {
                 return
             }
@@ -1459,6 +1663,8 @@ class PlatformSupervisorService : Service() {
                 }
             }
 
+            stopActiveLocalRecording("THERMAL_CRITICAL")
+
             if (pendingGenToAbort != null && pendingGenToAbort > 0) {
                 try {
                     engineToStop?.coordinator?.abortPendingStart(pendingGenToAbort)
@@ -1576,6 +1782,15 @@ class PlatformSupervisorService : Service() {
                 try {
                     mediaSessionCoordinator.invalidateAllSessions("TEST_RESET")
                 } catch (_: Exception) {}
+                try {
+                    activeRecordingUploadCoordinator?.cancelPendingAndActive("TEST_RESET")
+                } catch (_: Exception) {}
+                activeRecordingUploadCoordinator = null
+                try {
+                    activeLocalRecordingPipeline?.stopRecording("TEST_RESET", awaitDrainMs = 500L)
+                } catch (_: Exception) {}
+                activeLocalRecordingPipeline = null
+                authenticatedRecordingUserId = null
                 try {
                     cameraSignalingClient?.disconnect("TEST_RESET")
                 } catch (_: Exception) {}
@@ -1982,6 +2197,9 @@ class PlatformSupervisorService : Service() {
         } catch (_: Exception) {}
         try {
             cameraNetworkHandoffMonitorInstance?.stopMonitoring()
+        } catch (_: Exception) {}
+        try {
+            stopActiveLocalRecording("DATA_SYNC_TIMEOUT")
         } catch (_: Exception) {}
         try {
             mediaSessionCoordinator.invalidateAllSessions("DATA_SYNC_TIMEOUT")
@@ -2466,6 +2684,13 @@ class PlatformSupervisorService : Service() {
             stopCameraNetworkHandoffMonitoringIfCameraIdle(engineToStop?.coordinator)
             try {
                 if (tokenId > 0L && captureGen > 0) {
+                    activeLocalRecordingPipeline?.onCaptureGenerationInvalidated(captureGen, "CAMERA_STOPPED")
+                } else if (tokenId <= 0L) {
+                    stopActiveLocalRecording("CAMERA_STOPPED")
+                }
+            } catch (_: Exception) {}
+            try {
+                if (tokenId > 0L && captureGen > 0) {
                     mediaSessionCoordinator.invalidateForCaptureGeneration(captureGen, "CAMERA_STOPPED")
                 } else if (tokenId <= 0L) {
                     mediaSessionCoordinator.invalidateAllSessions("CAMERA_STOPPED")
@@ -2944,6 +3169,13 @@ class PlatformSupervisorService : Service() {
         } catch (_: Exception) {}
         try {
             cameraNetworkHandoffMonitorInstance?.stopMonitoring()
+        } catch (_: Exception) {}
+        try {
+            activeRecordingUploadCoordinator?.shutdown()
+            activeRecordingUploadCoordinator = null
+        } catch (_: Exception) {}
+        try {
+            activeLocalRecordingPipeline?.stopRecording("SUPERVISOR_DESTROYED", awaitDrainMs = 250L)
         } catch (_: Exception) {}
         try {
             mediaSessionCoordinator.invalidateAllSessions("SUPERVISOR_DESTROYED")

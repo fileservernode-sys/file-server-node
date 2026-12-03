@@ -465,7 +465,7 @@ class CameraEngineHandler(
             return
         }
         val cameraActive = PlatformSupervisorService.isCameraActive ||
-            captureEngine.isCapturing ||
+            captureEngine.coordinator.state.isCapturing ||
             captureEngine.coordinator.activeContext != null
         if (!cameraActive) {
             result.success(false)

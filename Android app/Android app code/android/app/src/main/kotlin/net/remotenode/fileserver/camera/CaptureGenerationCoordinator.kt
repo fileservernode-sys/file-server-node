@@ -11,6 +11,8 @@ import java.io.Closeable
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
+private const val TAG = "CaptureGenCoordinator"
+
 /**
  * TimeoutResolution — Explicit outcomes of timeout arbitration (Phase 21.4.4 / 21.4.4.1 / 21.4.4.2).
  */
@@ -86,7 +88,7 @@ class SessionClosureBarrier(
     val generation: Int,
     val sessionIndex: Int = 0,
     @Volatile var owningDevice: CameraDevice? = null,
-    val deviceGeneration: Int = generation,
+    @Volatile var deviceGeneration: Int = generation,
     targetSession: CameraCaptureSession? = null,
     val textureEntry: TextureRegistry.SurfaceTextureEntry? = null,
     val surfaceTexture: SurfaceTexture? = null,
@@ -538,8 +540,7 @@ class CaptureSessionContext(
                 activeClosureBarrier = null
             }
 
-            if (stillUnreleased.isNotEmpty()) {
-                unresolvedClosureBarriers.addAll(stillUnreleased)
+            if (unresolved.isNotEmpty()) {
                 hasUnresolvedResources = true
                 terminalCleanupState = "PENDING_HAL_CLOSURE"
             } else if (failed.isNotEmpty()) {

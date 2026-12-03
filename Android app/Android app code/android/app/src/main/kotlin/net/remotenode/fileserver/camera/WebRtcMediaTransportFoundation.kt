@@ -381,10 +381,6 @@ class CameraMediaSessionCoordinator(
         return updateSessionState(sessionId, MediaTransportState.STREAMING_CONFIRMED, captureGeneration)
     }
 
-    fun getSession(sessionId: String): MediaTransportSession? = synchronized(sessionLock) {
-        sessions[sessionId]
-    }
-
     fun revokeSession(sessionId: String, reason: String = "SESSION_REVOKED"): Boolean {
         val removed = synchronized(sessionLock) {
             val existing = sessions.remove(sessionId) ?: return false

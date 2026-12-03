@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../domain/entities/camera_hardware_info.dart';
 import '../domain/entities/camera_connection_status.dart';
@@ -269,7 +270,6 @@ class CameraSettingsPreferences {
         isHardwareVerified,
         isValidCombination,
       );
-}
 }
 
 /// Immutable Presentation State for ZdexCloud Camera Mode

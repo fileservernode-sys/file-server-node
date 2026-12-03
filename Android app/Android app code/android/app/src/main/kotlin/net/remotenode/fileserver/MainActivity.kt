@@ -190,6 +190,7 @@ class MainActivity : FlutterActivity() {
                     result.success(sessionJson)
                 }
                 "clearSession" -> {
+                    PlatformSupervisorService.onAccountSessionCleared(context.applicationContext)
                     val ok = AndroidSecureStorage.clearSession(context)
                     result.success(ok)
                 }

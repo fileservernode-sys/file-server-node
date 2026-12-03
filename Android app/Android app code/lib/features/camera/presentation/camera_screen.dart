@@ -11,6 +11,7 @@ import '../../../core/widgets/app_dialog.dart';
 import '../../../core/widgets/app_header.dart';
 import '../../auth/application/auth_state.dart';
 import '../application/camera_state.dart';
+import '../domain/entities/camera_connection_status.dart';
 import '../domain/entities/camera_hardware_info.dart';
 import '../domain/entities/camera_resource_protection.dart';
 import 'widgets/camera_preview_standby.dart';
@@ -104,7 +105,7 @@ class _CameraScreenState extends ConsumerState<CameraScreen>
       if (cam.cameraId != null && cam.cameraId!.isNotEmpty) {
         ref
             .read(cameraStateProvider.notifier)
-            .reconcileStatus(sessionToken: auth.session!.token);
+            .reconcileStatus(sessionToken: auth.session!.accessToken);
       }
     } else {
       // Session is unauthenticated or expired — invalidate any Camera operations immediately
@@ -360,7 +361,7 @@ class _CameraScreenState extends ConsumerState<CameraScreen>
                               ),
                             ),
                           ),
-                          if (auth.session?.token != null)
+                          if (auth.session?.accessToken != null)
                             IconButton(
                               icon: const Icon(Icons.refresh, size: 16),
                               padding: EdgeInsets.zero,
@@ -368,7 +369,7 @@ class _CameraScreenState extends ConsumerState<CameraScreen>
                               onPressed: () => ref
                                   .read(cameraStateProvider.notifier)
                                   .reconcileStatus(
-                                      sessionToken: auth.session!.token),
+                                      sessionToken: auth.session!.accessToken),
                             ),
                         ],
                       ),
@@ -661,11 +662,11 @@ class _CameraScreenState extends ConsumerState<CameraScreen>
                       const SizedBox(width: AppSpacing.md),
                       Expanded(
                         child: AppCard(
-                          onTap: auth.session?.token != null
+                          onTap: auth.session?.accessToken != null
                               ? () => ref
                                   .read(cameraStateProvider.notifier)
                                   .reconcileStatus(
-                                      sessionToken: auth.session!.token)
+                                      sessionToken: auth.session!.accessToken)
                               : null,
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
